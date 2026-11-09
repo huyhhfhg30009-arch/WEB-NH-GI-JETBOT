@@ -129,9 +129,14 @@ class JetBotShowcaseApp {
   private selectedStars = 5;
   private isSubmittingRating = false;
 
-  // Submission Modal state
+  // Submission Modal & Edit Thumbnail Modal state
   private isSubmitModalOpen = false;
   private isSubmitting = false;
+  private editThumbProject: ShowcaseProject | null = null;
+  private isSavingThumb = false;
+  private activeClipboardImageCallback:
+    | ((dataUrlOrUrl: string, mode: 'upload' | 'url', label?: string) => void)
+    | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -154,6 +159,12 @@ class JetBotShowcaseApp {
       }
     });
 
+    // Global paste listener so pressing Ctrl+V immediately after opening the modal pastes Zalo / screenshot images without needing to click an input first
+    window.addEventListener('paste', (e: ClipboardEvent) => {
+      if (!this.activeClipboardImageCallback) return;
+      void this.handleGlobalModalPaste(e);
+    });
+
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -166,6 +177,8 @@ class JetBotShowcaseApp {
       } else if (e.key === 'Escape') {
         if (this.isHostLoginModalOpen) {
           this.closeHostLoginModal();
+        } else if (this.editThumbProject) {
+          this.closeEditThumbnailModal();
         } else if (this.deleteTargetProject) {
           this.closeDeleteConfirmModal();
         } else if (this.ratingProject) {
@@ -947,6 +960,14 @@ class JetBotShowcaseApp {
           aria-modal="true"
         ></div>
 
+        <!-- Edit Project Thumbnail Modal (Change or adjust image after project link is posted) -->
+        <div
+          id="edit-thumbnail-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
         <!-- Toast Feedback Container -->
         <div
           id="toast-container"
@@ -1361,7 +1382,7 @@ class JetBotShowcaseApp {
                 </div>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <a
                   href="${this.escapeHtml(project.webappUrl)}"
                   target="_blank"
@@ -1370,6 +1391,14 @@ class JetBotShowcaseApp {
                 >
                   Trải nghiệm trực tiếp ↗
                 </a>
+                <button
+                  type="button"
+                  data-edit-thumb-id="${project.id}"
+                  title="Đổi hoặc chỉnh sửa ảnh đại diện của dự án này"
+                  class="px-3 py-2 text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  🖼 Sửa ảnh
+                </button>
                 <button
                   type="button"
                   data-rate-id="${project.id}"
@@ -1397,6 +1426,18 @@ class JetBotShowcaseApp {
         `;
       })
       .join('');
+
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-edit-thumb-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.editThumbId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openEditThumbnailModal(proj);
+          }
+        });
+      });
 
     container
       .querySelectorAll<HTMLButtonElement>('button[data-rate-id]')
@@ -1492,6 +1533,16 @@ class JetBotShowcaseApp {
                 />
                 <div class="absolute inset-0 bg-gradient-to-t from-[#0B0F19] via-transparent to-transparent opacity-80 pointer-events-none"></div>
 
+                <!-- Edit Thumbnail Button on Top-Left of Card -->
+                <button
+                  type="button"
+                  data-edit-thumb-id="${project.id}"
+                  title="Đổi hoặc chỉnh sửa ảnh chụp màn hình của dự án này"
+                  class="absolute top-3 left-3 z-10 px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900/90 hover:bg-[#76B900] text-slate-100 hover:text-slate-950 border border-white/25 transition-colors cursor-pointer shadow"
+                >
+                  🖼 Sửa ảnh
+                </button>
+
                 ${
                   this.isHostAuthenticated()
                     ? `
@@ -1563,28 +1614,48 @@ class JetBotShowcaseApp {
               </div>
             </div>
 
-            <!-- Action Footer: Primary "Trải nghiệm trực tiếp" (Opens in New Tab) + Secondary "Đánh giá 1-5 sao" -->
-            <div class="px-6 pb-6 pt-3 border-t border-white/5 flex items-center gap-3">
+            <!-- Action Footer: Primary "Trải nghiệm trực tiếp" + "Sửa ảnh" + "Đánh giá 1-5 sao" -->
+            <div class="px-6 pb-6 pt-3 border-t border-white/5 flex flex-wrap items-center gap-2.5">
               <a
                 href="${this.escapeHtml(project.webappUrl)}"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors text-center whitespace-nowrap cursor-pointer"
+                class="flex-1 px-3.5 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors text-center whitespace-nowrap cursor-pointer"
               >
                 Trải nghiệm trực tiếp ↗
               </a>
               <button
                 type="button"
-                data-rate-id="${project.id}"
-                class="px-3.5 py-2.5 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                data-edit-thumb-id="${project.id}"
+                class="px-3 py-2.5 text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                ★ Đánh giá (1–5 sao)
+                🖼 Sửa ảnh
+              </button>
+              <button
+                type="button"
+                data-rate-id="${project.id}"
+                class="px-3 py-2.5 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                ★ Đánh giá
               </button>
             </div>
           </article>
         `;
       })
       .join('');
+
+    // Attach Edit Thumbnail Modal handlers
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-edit-thumb-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.editThumbId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openEditThumbnailModal(proj);
+          }
+        });
+      });
 
     // Attach 1-5 Star Rating Modal handlers
     container
@@ -2367,7 +2438,7 @@ class JetBotShowcaseApp {
           <div class="space-y-2.5 p-4 rounded-xl bg-[#0B0F19]/90 border border-white/15">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs font-semibold text-slate-200">
-                Ảnh đại diện / Ảnh chụp màn hình 3D (Chọn 1 trong 2 cách song song bên dưới)
+                Ảnh đại diện / Ảnh chụp màn hình 3D (Chọn 1 trong 2 cách song song hoặc nhấn Ctrl+V)
               </span>
               <span id="thumbnail-source-badge" class="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-white/10 text-[11px] font-medium">
                 Đang dùng: Ảnh JetBot mặc định
@@ -2378,7 +2449,7 @@ class JetBotShowcaseApp {
             <input id="input-thumbnail-final" name="thumbnailFinal" type="hidden" value="" />
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <!-- Column 1: Direct File Upload (Click, Drag & Drop, or Ctrl+V) -->
+              <!-- Column 1: Direct File Upload + Zalo Clipboard Paste -->
               <div
                 id="thumbnail-dropzone"
                 class="p-3.5 rounded-xl bg-[#161F30]/90 border border-dashed border-[#76B900]/60 hover:border-[#76B900] transition-colors flex flex-col justify-between gap-2.5"
@@ -2386,24 +2457,31 @@ class JetBotShowcaseApp {
                 <div class="space-y-1">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-xs font-bold text-[#90E000]">
-                      Cách 1: Tải ảnh trực tiếp từ máy
+                      Cách 1: Tải từ máy / Dán từ Zalo
                     </span>
                     <span class="text-[10px] text-slate-300 bg-slate-900/80 px-1.5 py-0.5 rounded border border-white/10">
-                      JPG · PNG · WEBP
+                      Ctrl+V · JPG · PNG
                     </span>
                   </div>
-                  <p id="uploaded-file-name" class="text-[11px] text-slate-300 leading-relaxed truncate">
-                    Kéo thả ảnh vào đây, bấm nút bên dưới hoặc nhấn <strong class="text-white">Ctrl+V</strong> để dán ảnh chụp màn hình.
+                  <p id="uploaded-file-name" class="text-[11px] text-slate-300 leading-relaxed">
+                    Copy ảnh từ <strong class="text-white">Zalo</strong> rồi bấm <strong class="text-[#90E000]">Ctrl+V</strong> ngay tại cửa sổ này (hoặc bấm nút Dán bên dưới).
                   </p>
                 </div>
 
-                <div class="flex items-center gap-2">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   <label
                     for="input-thumbnail-file"
-                    class="w-full py-2 px-3 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 text-xs font-semibold text-center cursor-pointer transition-colors"
+                    class="py-2 px-2.5 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 text-[11px] font-semibold text-center cursor-pointer transition-colors whitespace-nowrap"
                   >
-                    📁 Chọn file ảnh từ thiết bị
+                    📁 Chọn file từ máy
                   </label>
+                  <button
+                    id="paste-clipboard-img-btn"
+                    type="button"
+                    class="py-2 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border border-emerald-400/50 text-[11px] font-semibold text-center cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    📋 Dán ảnh Zalo (Ctrl+V)
+                  </button>
                   <input
                     id="input-thumbnail-file"
                     type="file"
@@ -2446,10 +2524,10 @@ class JetBotShowcaseApp {
               </div>
             </div>
 
-            <!-- Live Thumbnail Preview Bar -->
+            <!-- Live Thumbnail Preview Bar + Edit Image Button -->
             <div
               id="thumbnail-preview-wrap"
-              class="pt-2 border-t border-white/10 flex items-center justify-between gap-3"
+              class="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3"
             >
               <div class="flex items-center gap-3 min-w-0 flex-1">
                 <img
@@ -2464,17 +2542,107 @@ class JetBotShowcaseApp {
                     Ảnh mặc định NVIDIA JetBot 3D (Sẵn sàng)
                   </div>
                   <div class="text-[11px] text-slate-400 truncate">
-                    Ảnh này sẽ hiển thị trên Bảng xếp hạng và Thẻ dự án của bạn.
+                    Sau khi tải link hoặc dán ảnh, bấm <strong class="text-sky-300">✂️ Chỉnh sửa ảnh</strong> để cắt/xoay/phóng to.
                   </div>
                 </div>
               </div>
-              <button
-                id="clear-thumbnail-btn"
-                type="button"
-                class="hidden px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0"
-              >
-                Đặt lại mặc định
-              </button>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  id="toggle-thumb-editor-btn"
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  ✂️ Chỉnh sửa ảnh
+                </button>
+                <button
+                  id="clear-thumbnail-btn"
+                  type="button"
+                  class="hidden px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  Đặt lại mặc định
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive Image Adjustment / Crop Studio (Expandable) -->
+            <div
+              id="thumbnail-editor-panel"
+              class="hidden pt-3 border-t border-white/10 space-y-3 bg-[#161F30]/80 p-3.5 rounded-xl"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-sky-300">
+                  ✂️ Khung chỉnh sửa & căn chỉnh ảnh (Tỷ lệ chuẩn 4:3)
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    id="editor-rotate-btn"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-white border border-white/15 text-[11px] font-semibold cursor-pointer"
+                  >
+                    ↻ Xoay 90°
+                  </button>
+                  <button
+                    id="editor-reset-adjust-btn"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/15 text-[11px] cursor-pointer"
+                  >
+                    Đặt lại góc
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div class="flex justify-center bg-[#0B0F19] p-2 rounded-lg border border-white/10">
+                  <canvas
+                    id="thumbnail-editor-canvas"
+                    width="640"
+                    height="480"
+                    class="w-full max-w-[260px] aspect-[4/3] rounded border border-[#76B900]/50"
+                  ></canvas>
+                </div>
+
+                <div class="space-y-2.5 text-xs">
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Phóng to (Zoom):</span>
+                      <span id="editor-zoom-val" class="font-mono-tabular text-[#90E000]">100%</span>
+                    </div>
+                    <input id="editor-zoom-slider" type="range" min="100" max="250" value="100" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Dịch ngang (Trái / Phải):</span>
+                      <span id="editor-panx-val" class="font-mono-tabular text-slate-200">0</span>
+                    </div>
+                    <input id="editor-panx-slider" type="range" min="-100" max="100" value="0" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Dịch dọc (Lên / Xuống):</span>
+                      <span id="editor-pany-val" class="font-mono-tabular text-slate-200">0</span>
+                    </div>
+                    <input id="editor-pany-slider" type="range" min="-100" max="100" value="0" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Độ sáng (Brightness):</span>
+                      <span id="editor-bright-val" class="font-mono-tabular text-amber-300">100%</span>
+                    </div>
+                    <input id="editor-bright-slider" type="range" min="60" max="150" value="100" class="nv-slider w-full" />
+                  </div>
+
+                  <button
+                    id="apply-edited-thumb-btn"
+                    type="button"
+                    class="w-full py-2 px-3 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 font-bold text-xs cursor-pointer transition-colors"
+                  >
+                    ✓ Áp dụng ảnh đã chỉnh sửa
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2551,24 +2719,313 @@ class JetBotShowcaseApp {
       if (e.target === modal) this.closeSubmitModal();
     };
 
-    const thumbFinalInput = document.getElementById(
-      'input-thumbnail-final',
-    ) as HTMLInputElement | null;
-    const thumbInput = document.getElementById(
-      'input-thumbnail-url',
-    ) as HTMLInputElement | null;
-    const applyUrlBtn = document.getElementById('apply-thumbnail-url-btn');
-    const thumbFileInput = document.getElementById(
-      'input-thumbnail-file',
-    ) as HTMLInputElement | null;
-    const dropzone = document.getElementById('thumbnail-dropzone');
-    const uploadedFileName = document.getElementById('uploaded-file-name');
-    const sourceBadge = document.getElementById('thumbnail-source-badge');
-    const previewImg = document.getElementById(
-      'thumbnail-live-preview',
-    ) as HTMLImageElement | null;
-    const previewStatus = document.getElementById('thumbnail-preview-status');
-    const clearThumbBtn = document.getElementById('clear-thumbnail-btn');
+    this.bindThumbnailPickerAndEditor(modal);
+
+    const form = document.getElementById(
+      'project-submit-form',
+    ) as HTMLFormElement | null;
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.handleProjectSubmit(form);
+    });
+  }
+
+  private closeSubmitModal() {
+    this.isSubmitModalOpen = false;
+    this.activeClipboardImageCallback = null;
+    const modal = document.getElementById('submission-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private async handleGlobalModalPaste(e: ClipboardEvent) {
+    if (!this.activeClipboardImageCallback) return;
+    const cbData = e.clipboardData;
+    if (!cbData) return;
+
+    // 1. Check clipboardData.files (Zalo PC / Windows Snipping Tool / macOS Screenshot)
+    if (cbData.files && cbData.files.length > 0) {
+      for (let i = 0; i < cbData.files.length; i++) {
+        const file = cbData.files[i];
+        if (
+          file.type.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name) ||
+          file.type === ''
+        ) {
+          e.preventDefault();
+          try {
+            const dataUrl = await this.compressImageFileToDataUrl(file);
+            this.activeClipboardImageCallback(
+              dataUrl,
+              'upload',
+              file.name || 'Ảnh dán từ Zalo / Clipboard',
+            );
+            this.showToast('📋 Đã dán ảnh trực tiếp từ Zalo / Clipboard!');
+            return;
+          } catch {
+            // Continue checking other items
+          }
+        }
+      }
+    }
+
+    // 2. Check clipboardData.items (Zalo Web / Browser Copy Image)
+    if (cbData.items && cbData.items.length > 0) {
+      for (let i = 0; i < cbData.items.length; i++) {
+        const item = cbData.items[i];
+        if (item.kind === 'file' || item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            try {
+              const dataUrl = await this.compressImageFileToDataUrl(file);
+              this.activeClipboardImageCallback(
+                dataUrl,
+                'upload',
+                'Ảnh dán từ Zalo / Clipboard',
+              );
+              this.showToast('📋 Đã dán ảnh trực tiếp từ Zalo / Clipboard!');
+              return;
+            } catch {
+              // Continue
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Check text/html for <img src="..."> (when copying an image element from Zalo Web or browser)
+    const htmlData = cbData.getData('text/html');
+    if (htmlData) {
+      const imgMatch = htmlData.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (imgMatch?.[1]) {
+        const extractedSrc = imgMatch[1].trim();
+        if (extractedSrc && !extractedSrc.startsWith('file://')) {
+          e.preventDefault();
+          this.activeClipboardImageCallback(
+            extractedSrc,
+            extractedSrc.startsWith('data:image/') ? 'upload' : 'url',
+            'Ảnh dán từ Zalo / Web',
+          );
+          this.showToast('📋 Đã nhận diện và dán ảnh từ Zalo / Web!');
+          return;
+        }
+      }
+    }
+
+    // 4. If user pressed Ctrl+V while NOT focused inside a normal text field (or inside the thumbnail URL input), check text/plain for an image URL or data:image
+    const activeEl = document.activeElement as HTMLElement | null;
+    const isOtherTextInput =
+      activeEl &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') &&
+      activeEl.id !== 'input-thumbnail-url';
+
+    if (!isOtherTextInput) {
+      const plainText = cbData.getData('text/plain')?.trim() || '';
+      if (
+        plainText &&
+        (/^data:image\//i.test(plainText) ||
+          /^https?:\/\/.+/i.test(plainText))
+      ) {
+        e.preventDefault();
+        this.activeClipboardImageCallback(
+          plainText,
+          plainText.startsWith('data:image/') ? 'upload' : 'url',
+          'Đường dẫn ảnh dán từ Clipboard',
+        );
+        this.showToast('📋 Đã dán đường dẫn ảnh từ Clipboard!');
+      }
+    }
+  }
+
+  private async readImageFromSystemClipboard(
+    onSuccess: (dataUrlOrUrl: string, mode: 'upload' | 'url', label?: string) => void,
+  ) {
+    try {
+      if (navigator.clipboard && 'read' in navigator.clipboard) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imageType = item.types.find((t) => t.startsWith('image/'));
+          if (imageType) {
+            const blob = await item.getType(imageType);
+            const file = new File([blob], 'zalo-clipboard.png', {
+              type: imageType,
+            });
+            const dataUrl = await this.compressImageFileToDataUrl(file);
+            onSuccess(dataUrl, 'upload', 'Ảnh dán từ Zalo / Clipboard');
+            this.showToast('📋 Đã dán ảnh vừa Copy từ Zalo thành công!');
+            return;
+          }
+        }
+      }
+      if (navigator.clipboard && 'readText' in navigator.clipboard) {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (text) {
+          onSuccess(
+            text,
+            text.startsWith('data:image/') ? 'upload' : 'url',
+            'Link ảnh từ Clipboard',
+          );
+          this.showToast('📋 Đã dán đường dẫn ảnh từ bộ nhớ tạm!');
+          return;
+        }
+      }
+      this.showToast(
+        'Hãy bấm chuột phải vào ảnh trên Zalo chọn "Copy Image" rồi nhấn phím Ctrl + V ngay trên cửa sổ này!',
+      );
+    } catch {
+      this.showToast(
+        'Mẹo nhanh: Bạn chỉ cần bấm tổ hợp phím Ctrl + V ngay trên bàn phím để dán ảnh vừa Copy từ Zalo!',
+      );
+    }
+  }
+
+  private bindThumbnailPickerAndEditor(
+    container: HTMLElement,
+    initialThumbUrl?: string | null,
+  ) {
+    const thumbFinalInput = container.querySelector<HTMLInputElement>(
+      '#input-thumbnail-final',
+    );
+    const thumbInput = container.querySelector<HTMLInputElement>(
+      '#input-thumbnail-url',
+    );
+    const applyUrlBtn = container.querySelector<HTMLButtonElement>(
+      '#apply-thumbnail-url-btn',
+    );
+    const pasteBtn = container.querySelector<HTMLButtonElement>(
+      '#paste-clipboard-img-btn',
+    );
+    const thumbFileInput = container.querySelector<HTMLInputElement>(
+      '#input-thumbnail-file',
+    );
+    const dropzone = container.querySelector<HTMLElement>('#thumbnail-dropzone');
+    const uploadedFileName = container.querySelector<HTMLElement>(
+      '#uploaded-file-name',
+    );
+    const sourceBadge = container.querySelector<HTMLElement>(
+      '#thumbnail-source-badge',
+    );
+    const previewImg = container.querySelector<HTMLImageElement>(
+      '#thumbnail-live-preview',
+    );
+    const previewStatus = container.querySelector<HTMLElement>(
+      '#thumbnail-preview-status',
+    );
+    const clearThumbBtn = container.querySelector<HTMLButtonElement>(
+      '#clear-thumbnail-btn',
+    );
+
+    // Interactive Image Editor elements
+    const toggleEditorBtn = container.querySelector<HTMLButtonElement>(
+      '#toggle-thumb-editor-btn',
+    );
+    const editorPanel = container.querySelector<HTMLElement>(
+      '#thumbnail-editor-panel',
+    );
+    const editorCanvas = container.querySelector<HTMLCanvasElement>(
+      '#thumbnail-editor-canvas',
+    );
+    const zoomSlider = container.querySelector<HTMLInputElement>(
+      '#editor-zoom-slider',
+    );
+    const zoomVal = container.querySelector<HTMLElement>('#editor-zoom-val');
+    const panXSlider = container.querySelector<HTMLInputElement>(
+      '#editor-panx-slider',
+    );
+    const panXVal = container.querySelector<HTMLElement>('#editor-panx-val');
+    const panYSlider = container.querySelector<HTMLInputElement>(
+      '#editor-pany-slider',
+    );
+    const panYVal = container.querySelector<HTMLElement>('#editor-pany-val');
+    const brightSlider = container.querySelector<HTMLInputElement>(
+      '#editor-bright-slider',
+    );
+    const brightVal = container.querySelector<HTMLElement>(
+      '#editor-bright-val',
+    );
+    const rotateBtn = container.querySelector<HTMLButtonElement>(
+      '#editor-rotate-btn',
+    );
+    const resetAdjustBtn = container.querySelector<HTMLButtonElement>(
+      '#editor-reset-adjust-btn',
+    );
+    const applyEditedBtn = container.querySelector<HTMLButtonElement>(
+      '#apply-edited-thumb-btn',
+    );
+
+    let editorBaseImage: HTMLImageElement | null = null;
+    let rotationDeg = 0;
+
+    const renderEditorCanvas = () => {
+      if (!editorCanvas || !editorBaseImage) return;
+      const ctx = editorCanvas.getContext('2d');
+      if (!ctx) return;
+
+      const cw = editorCanvas.width;
+      const ch = editorCanvas.height;
+      const zoom = Number(zoomSlider?.value || 100) / 100;
+      const panX = Number(panXSlider?.value || 0);
+      const panY = Number(panYSlider?.value || 0);
+      const brightness = Number(brightSlider?.value || 100);
+
+      if (zoomVal) zoomVal.textContent = `${Math.round(zoom * 100)}%`;
+      if (panXVal) panXVal.textContent = `${panX}`;
+      if (panYVal) panYVal.textContent = `${panY}`;
+      if (brightVal) brightVal.textContent = `${brightness}%`;
+
+      ctx.save();
+      ctx.fillStyle = '#0B0F19';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.filter = `brightness(${brightness}%)`;
+
+      ctx.translate(cw / 2 + (panX * cw) / 200, ch / 2 + (panY * ch) / 200);
+      ctx.rotate((rotationDeg * Math.PI) / 180);
+      ctx.scale(zoom, zoom);
+
+      const iw = editorBaseImage.naturalWidth || editorBaseImage.width || cw;
+      const ih = editorBaseImage.naturalHeight || editorBaseImage.height || ch;
+      const coverScale = Math.max(cw / iw, ch / ih);
+      const drawW = iw * coverScale;
+      const drawH = ih * coverScale;
+
+      ctx.drawImage(editorBaseImage, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+    };
+
+    const loadEditorSource = (src: string) => {
+      const img = new Image();
+      if (!src.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        editorBaseImage = img;
+        renderEditorCanvas();
+      };
+      img.onerror = () => {
+        // Fallback without crossOrigin if external host blocks CORS headers
+        const fallbackImg = new Image();
+        fallbackImg.onload = () => {
+          editorBaseImage = fallbackImg;
+          renderEditorCanvas();
+        };
+        fallbackImg.src = src;
+      };
+      img.src = src;
+    };
+
+    const resetEditorSliders = () => {
+      rotationDeg = 0;
+      if (zoomSlider) zoomSlider.value = '100';
+      if (panXSlider) panXSlider.value = '0';
+      if (panYSlider) panYSlider.value = '0';
+      if (brightSlider) brightSlider.value = '100';
+      renderEditorCanvas();
+    };
 
     const applyThumbnailSource = (
       rawVal: string,
@@ -2582,6 +3039,7 @@ class JetBotShowcaseApp {
         previewImg.onload = null;
         previewImg.onerror = null;
         previewImg.src = DEFAULT_JETBOT_THUMBNAIL;
+        loadEditorSource(DEFAULT_JETBOT_THUMBNAIL);
         previewStatus.textContent = 'Ảnh mặc định NVIDIA JetBot 3D (Sẵn sàng)';
         previewStatus.className = 'font-semibold text-slate-200 truncate';
         if (sourceBadge) {
@@ -2597,9 +3055,13 @@ class JetBotShowcaseApp {
       thumbFinalInput.value = normalized;
       clearThumbBtn?.classList.remove('hidden');
 
+      if (mode === 'url' && thumbInput && thumbInput.value.trim() !== rawVal.trim()) {
+        thumbInput.value = rawVal.trim();
+      }
+
       if (sourceBadge) {
         if (mode === 'upload') {
-          sourceBadge.textContent = '✓ Đang dùng: Ảnh tải trực tiếp từ máy';
+          sourceBadge.textContent = '✓ Đang dùng: Ảnh tải trực tiếp / Zalo';
           sourceBadge.className =
             'px-2.5 py-0.5 rounded-md bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/60 text-[11px] font-semibold';
         } else {
@@ -2615,9 +3077,10 @@ class JetBotShowcaseApp {
       previewImg.onload = () => {
         previewStatus.textContent =
           mode === 'upload'
-            ? `✓ Đã tải ảnh từ máy (${labelDetail || 'Đã tối ưu hóa'})`
-            : '✓ Đường dẫn URL ảnh hiển thị hợp lệ';
+            ? `✓ ${labelDetail || 'Ảnh đã sẵn sàng'} — Bấm "✂️ Chỉnh sửa ảnh" nếu muốn cắt/xoay`
+            : '✓ Đường dẫn URL ảnh hợp lệ — Bấm "✂️ Chỉnh sửa ảnh" nếu muốn căn khung';
         previewStatus.className = 'font-semibold text-[#90E000] truncate';
+        loadEditorSource(normalized);
       };
       previewImg.onerror = () => {
         previewStatus.textContent =
@@ -2628,8 +3091,20 @@ class JetBotShowcaseApp {
       previewImg.src = normalized;
     };
 
+    // Register global Ctrl+V callback for this modal
+    this.activeClipboardImageCallback = (dataUrlOrUrl, mode, label) => {
+      if (mode === 'upload' && uploadedFileName) {
+        uploadedFileName.innerHTML = `Đã dán: <strong class="text-[#90E000]">${this.escapeHtml(label || 'Ảnh từ Zalo / Clipboard')}</strong>`;
+      }
+      resetEditorSliders();
+      applyThumbnailSource(dataUrlOrUrl, mode, label);
+    };
+
     const handleSelectedFile = async (file: File) => {
-      if (!file.type.startsWith('image/')) {
+      if (
+        !file.type.startsWith('image/') &&
+        !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
+      ) {
         this.showToast('Vui lòng chọn file định dạng hình ảnh (JPG, PNG, WEBP).');
         return;
       }
@@ -2639,15 +3114,15 @@ class JetBotShowcaseApp {
         }
         const compressedDataUrl = await this.compressImageFileToDataUrl(file);
         if (uploadedFileName) {
-          uploadedFileName.innerHTML = `Đã chọn file: <strong class="text-[#90E000]">${this.escapeHtml(file.name)}</strong>`;
+          uploadedFileName.innerHTML = `Đã chọn: <strong class="text-[#90E000]">${this.escapeHtml(file.name)}</strong>`;
         }
+        resetEditorSliders();
         applyThumbnailSource(compressedDataUrl, 'upload', file.name);
       } catch {
         this.showToast('Không thể đọc file ảnh đã chọn.');
       }
     };
 
-    // Way 1: File input change
     thumbFileInput?.addEventListener('change', () => {
       const file = thumbFileInput.files?.[0];
       if (file) {
@@ -2655,7 +3130,16 @@ class JetBotShowcaseApp {
       }
     });
 
-    // Way 1b: Drag & drop image onto dropzone
+    pasteBtn?.addEventListener('click', () => {
+      void this.readImageFromSystemClipboard((dataUrlOrUrl, mode, label) => {
+        if (mode === 'upload' && uploadedFileName) {
+          uploadedFileName.innerHTML = `Đã dán: <strong class="text-[#90E000]">${this.escapeHtml(label || 'Ảnh từ Zalo')}</strong>`;
+        }
+        resetEditorSliders();
+        applyThumbnailSource(dataUrlOrUrl, mode, label);
+      });
+    });
+
     dropzone?.addEventListener('dragover', (e) => {
       e.preventDefault();
       dropzone.classList.add('border-[#90E000]', 'bg-[#76B900]/10');
@@ -2672,27 +3156,10 @@ class JetBotShowcaseApp {
       }
     });
 
-    // Way 1c: Paste image from clipboard (Ctrl+V) inside modal
-    modal.onpaste = (e: ClipboardEvent) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) {
-            e.preventDefault();
-            void handleSelectedFile(file);
-            break;
-          }
-        }
-      }
-    };
-
-    // Way 2: URL input in parallel
     const triggerUrlApply = () => {
       const val = thumbInput?.value.trim() || '';
       if (val) {
+        resetEditorSliders();
         applyThumbnailSource(val, 'url');
       } else if (!thumbFinalInput?.value.startsWith('data:image/')) {
         applyThumbnailSource('', 'default');
@@ -2707,30 +3174,411 @@ class JetBotShowcaseApp {
       if (thumbFileInput) thumbFileInput.value = '';
       if (uploadedFileName) {
         uploadedFileName.innerHTML =
-          'Kéo thả ảnh vào đây, bấm nút bên dưới hoặc nhấn <strong class="text-white">Ctrl+V</strong> để dán ảnh chụp màn hình.';
+          'Copy ảnh từ <strong class="text-white">Zalo</strong> rồi bấm <strong class="text-[#90E000]">Ctrl+V</strong> ngay tại cửa sổ này (hoặc bấm nút Dán bên dưới).';
       }
+      resetEditorSliders();
       applyThumbnailSource('', 'default');
     });
 
+    // Interactive Image Editor events
+    toggleEditorBtn?.addEventListener('click', () => {
+      if (!editorPanel) return;
+      const isHidden = editorPanel.classList.contains('hidden');
+      if (isHidden) {
+        editorPanel.classList.remove('hidden');
+        const currentSrc =
+          thumbFinalInput?.value.trim() || DEFAULT_JETBOT_THUMBNAIL;
+        loadEditorSource(currentSrc);
+      } else {
+        editorPanel.classList.add('hidden');
+      }
+    });
+
+    zoomSlider?.addEventListener('input', renderEditorCanvas);
+    panXSlider?.addEventListener('input', renderEditorCanvas);
+    panYSlider?.addEventListener('input', renderEditorCanvas);
+    brightSlider?.addEventListener('input', renderEditorCanvas);
+
+    rotateBtn?.addEventListener('click', () => {
+      rotationDeg = (rotationDeg + 90) % 360;
+      renderEditorCanvas();
+    });
+
+    resetAdjustBtn?.addEventListener('click', resetEditorSliders);
+
+    applyEditedBtn?.addEventListener('click', () => {
+      if (!editorCanvas) return;
+      try {
+        const editedDataUrl = editorCanvas.toDataURL('image/jpeg', 0.85);
+        applyThumbnailSource(
+          editedDataUrl,
+          'upload',
+          'Ảnh đã cắt & căn chỉnh 4:3',
+        );
+        editorPanel?.classList.add('hidden');
+        this.showToast('✂️ Đã áp dụng ảnh chỉnh sửa thành công!');
+      } catch {
+        this.showToast(
+          'Ảnh từ link ngoài chặn xuất trực tiếp. Bạn hãy Copy ảnh đó rồi nhấn Ctrl+V để chỉnh sửa tự do nhé!',
+        );
+      }
+    });
+
+    // Initialize with existing thumbnail if editing an existing project
+    if (initialThumbUrl && initialThumbUrl.trim()) {
+      const isData = initialThumbUrl.startsWith('data:image/');
+      if (!isData && thumbInput) {
+        thumbInput.value = initialThumbUrl;
+      }
+      applyThumbnailSource(
+        initialThumbUrl,
+        isData ? 'upload' : 'url',
+        isData ? 'Ảnh hiện tại của dự án' : undefined,
+      );
+    } else {
+      loadEditorSource(DEFAULT_JETBOT_THUMBNAIL);
+    }
+  }
+
+  // =========================================================================
+  // EDIT PROJECT THUMBNAIL MODAL (AFTER PROJECT LINK HAS BEEN UPLOADED)
+  // =========================================================================
+  private openEditThumbnailModal(project: ShowcaseProject) {
+    this.editThumbProject = project;
+    this.isSavingThumb = false;
+
+    const modal = document.getElementById('edit-thumbnail-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    modal.innerHTML = `
+      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-5 my-8 border border-white/15">
+        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+          <div class="space-y-1">
+            <div class="text-xs font-semibold text-sky-300 uppercase tracking-wide">
+              Chỉnh sửa / Thay đổi ảnh đại diện dự án
+            </div>
+            <h2 class="text-xl font-bold text-white">
+              ${this.escapeHtml(project.title)}
+            </h2>
+            <p class="text-xs text-slate-300">
+              Bạn có thể nhấn <strong class="text-[#90E000]">Ctrl + V</strong> ngay bây giờ để dán ảnh vừa Copy từ <strong class="text-white">Zalo</strong>, chọn ảnh từ máy, dán URL mới hoặc cắt/xoay ảnh.
+            </p>
+          </div>
+          <button
+            id="close-edit-thumb-modal-btn"
+            type="button"
+            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+
+        <form id="edit-thumb-form" class="space-y-4" novalidate>
+          <div class="space-y-2.5 p-4 rounded-xl bg-[#0B0F19]/90 border border-white/15">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-200">
+                Chọn nguồn ảnh mới hoặc chỉnh sửa ảnh hiện tại
+              </span>
+              <span id="thumbnail-source-badge" class="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-white/10 text-[11px] font-medium">
+                Đang dùng: Ảnh hiện tại
+              </span>
+            </div>
+
+            <input id="input-thumbnail-final" name="thumbnailFinal" type="hidden" value="" />
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <!-- Column 1: Direct File Upload + Zalo Clipboard Paste -->
+              <div
+                id="thumbnail-dropzone"
+                class="p-3.5 rounded-xl bg-[#161F30]/90 border border-dashed border-[#76B900]/60 hover:border-[#76B900] transition-colors flex flex-col justify-between gap-2.5"
+              >
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-[#90E000]">
+                      Cách 1: Tải từ máy / Dán từ Zalo
+                    </span>
+                    <span class="text-[10px] text-slate-300 bg-slate-900/80 px-1.5 py-0.5 rounded border border-white/10">
+                      Ctrl+V · JPG · PNG
+                    </span>
+                  </div>
+                  <p id="uploaded-file-name" class="text-[11px] text-slate-300 leading-relaxed">
+                    Copy ảnh từ <strong class="text-white">Zalo</strong> rồi bấm <strong class="text-[#90E000]">Ctrl+V</strong> ngay tại cửa sổ này (hoặc bấm nút Dán bên dưới).
+                  </p>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <label
+                    for="input-thumbnail-file"
+                    class="py-2 px-2.5 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 text-[11px] font-semibold text-center cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    📁 Chọn file từ máy
+                  </label>
+                  <button
+                    id="paste-clipboard-img-btn"
+                    type="button"
+                    class="py-2 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border border-emerald-400/50 text-[11px] font-semibold text-center cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    📋 Dán ảnh Zalo (Ctrl+V)
+                  </button>
+                  <input
+                    id="input-thumbnail-file"
+                    type="file"
+                    accept="image/*"
+                    class="hidden"
+                  />
+                </div>
+              </div>
+
+              <!-- Column 2: Paste Image URL in Parallel -->
+              <div
+                id="thumbnail-url-card"
+                class="p-3.5 rounded-xl bg-[#161F30]/90 border border-white/15 hover:border-slate-400/50 transition-colors flex flex-col justify-between gap-2.5"
+              >
+                <div class="space-y-1">
+                  <label for="input-thumbnail-url" class="block text-xs font-bold text-sky-300">
+                    Cách 2: Dán đường dẫn URL ảnh
+                  </label>
+                  <p class="text-[11px] text-slate-300 leading-relaxed">
+                    Hỗ trợ link <strong class="text-white">https://</strong>, Google Drive, GitHub hoặc địa chỉ hình ảnh sao chép từ web.
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <input
+                    id="input-thumbnail-url"
+                    name="thumbnailUrl"
+                    type="text"
+                    placeholder="https://... hoặc link Google Drive"
+                    class="w-full px-3 py-2 text-xs bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+                  />
+                  <button
+                    id="apply-thumbnail-url-btn"
+                    type="button"
+                    class="px-3 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Thumbnail Preview Bar + Edit Image Button -->
+            <div
+              id="thumbnail-preview-wrap"
+              class="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div class="flex items-center gap-3 min-w-0 flex-1">
+                <img
+                  id="thumbnail-live-preview"
+                  src="${this.escapeHtml(this.resolveProjectThumbnail(project.thumbnailUrl))}"
+                  alt="Xem trước ảnh dự án"
+                  referrerpolicy="no-referrer"
+                  class="w-20 h-14 object-cover rounded-lg border border-[#76B900]/50 bg-[#0B0F19] shrink-0"
+                />
+                <div class="text-xs text-slate-300 space-y-0.5 min-w-0 flex-1">
+                  <div id="thumbnail-preview-status" class="font-semibold text-slate-200 truncate">
+                    Đang hiển thị ảnh của dự án
+                  </div>
+                  <div class="text-[11px] text-slate-400 truncate">
+                    Bấm <strong class="text-sky-300">✂️ Chỉnh sửa ảnh</strong> bên phải để cắt/xoay/phóng to khung hình.
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  id="toggle-thumb-editor-btn"
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  ✂️ Chỉnh sửa ảnh
+                </button>
+                <button
+                  id="clear-thumbnail-btn"
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  Đặt lại mặc định
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive Image Adjustment / Crop Studio -->
+            <div
+              id="thumbnail-editor-panel"
+              class="pt-3 border-t border-white/10 space-y-3 bg-[#161F30]/80 p-3.5 rounded-xl"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-sky-300">
+                  ✂️ Khung chỉnh sửa & căn chỉnh ảnh (Tỷ lệ chuẩn 4:3)
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    id="editor-rotate-btn"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-white border border-white/15 text-[11px] font-semibold cursor-pointer"
+                  >
+                    ↻ Xoay 90°
+                  </button>
+                  <button
+                    id="editor-reset-adjust-btn"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/15 text-[11px] cursor-pointer"
+                  >
+                    Đặt lại góc
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div class="flex justify-center bg-[#0B0F19] p-2 rounded-lg border border-white/10">
+                  <canvas
+                    id="thumbnail-editor-canvas"
+                    width="640"
+                    height="480"
+                    class="w-full max-w-[260px] aspect-[4/3] rounded border border-[#76B900]/50"
+                  ></canvas>
+                </div>
+
+                <div class="space-y-2.5 text-xs">
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Phóng to (Zoom):</span>
+                      <span id="editor-zoom-val" class="font-mono-tabular text-[#90E000]">100%</span>
+                    </div>
+                    <input id="editor-zoom-slider" type="range" min="100" max="250" value="100" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Dịch ngang (Trái / Phải):</span>
+                      <span id="editor-panx-val" class="font-mono-tabular text-slate-200">0</span>
+                    </div>
+                    <input id="editor-panx-slider" type="range" min="-100" max="100" value="0" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Dịch dọc (Lên / Xuống):</span>
+                      <span id="editor-pany-val" class="font-mono-tabular text-slate-200">0</span>
+                    </div>
+                    <input id="editor-pany-slider" type="range" min="-100" max="100" value="0" class="nv-slider w-full" />
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="flex justify-between text-slate-300">
+                      <span>Độ sáng (Brightness):</span>
+                      <span id="editor-bright-val" class="font-mono-tabular text-amber-300">100%</span>
+                    </div>
+                    <input id="editor-bright-slider" type="range" min="60" max="150" value="100" class="nv-slider w-full" />
+                  </div>
+
+                  <button
+                    id="apply-edited-thumb-btn"
+                    type="button"
+                    class="w-full py-2 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
+                  >
+                    ✓ Áp dụng khung cắt này vào xem trước
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-3 border-t border-white/10 flex items-center justify-end gap-3">
+            <button
+              id="cancel-edit-thumb-btn"
+              type="button"
+              class="px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              id="save-edit-thumb-btn"
+              type="submit"
+              class="px-5 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors cursor-pointer"
+            >
+              Lưu ảnh đại diện mới
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    document
+      .getElementById('close-edit-thumb-modal-btn')
+      ?.addEventListener('click', () => this.closeEditThumbnailModal());
+    document
+      .getElementById('cancel-edit-thumb-btn')
+      ?.addEventListener('click', () => this.closeEditThumbnailModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeEditThumbnailModal();
+    };
+
+    this.bindThumbnailPickerAndEditor(modal, project.thumbnailUrl);
+
     const form = document.getElementById(
-      'project-submit-form',
+      'edit-thumb-form',
     ) as HTMLFormElement | null;
     form?.addEventListener('submit', (e) => {
       e.preventDefault();
-      void this.handleProjectSubmit(form);
+      void this.handleSaveEditedProjectThumbnail(form);
     });
   }
 
-  private closeSubmitModal() {
-    this.isSubmitModalOpen = false;
-    const modal = document.getElementById('submission-modal');
+  private closeEditThumbnailModal() {
+    this.editThumbProject = null;
+    this.isSavingThumb = false;
+    this.activeClipboardImageCallback = null;
+    const modal = document.getElementById('edit-thumbnail-modal');
     if (modal) {
-      modal.onpaste = null;
       modal.classList.add('hidden');
       modal.classList.remove('flex');
       modal.innerHTML = '';
     }
     document.body.style.overflow = '';
+  }
+
+  private async handleSaveEditedProjectThumbnail(form: HTMLFormElement) {
+    if (this.isSavingThumb || !this.editThumbProject) return;
+
+    const target = this.editThumbProject;
+    const formData = new FormData(form);
+    const finalThumb = String(formData.get('thumbnailFinal') || '').trim();
+    const rawThumbnailUrl = String(formData.get('thumbnailUrl') || '').trim();
+    const newThumbnailUrl =
+      this.normalizeImageUrl(finalThumb || rawThumbnailUrl) || null;
+
+    this.isSavingThumb = true;
+    const saveBtn = document.getElementById(
+      'save-edit-thumb-btn',
+    ) as HTMLButtonElement | null;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Đang lưu ảnh...';
+    }
+
+    try {
+      await fetch(`/api/projects/${target.id}/thumbnail`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ thumbnailUrl: newThumbnailUrl }),
+      });
+    } catch {
+      // Proceed with Firestore & local update even if SQL backend is unreachable
+    } finally {
+      this.isSavingThumb = false;
+    }
+
+    target.thumbnailUrl = newThumbnailUrl;
+    await saveProjectToFirestore(target);
+    this.saveLocalFallback(this.projects);
+    this.refreshAllProjectViews();
+    this.closeEditThumbnailModal();
+    this.showToast(`Đã cập nhật ảnh đại diện cho dự án "${target.title}"!`);
   }
 
   private normalizeImageUrl(rawUrl: string | null | undefined): string {

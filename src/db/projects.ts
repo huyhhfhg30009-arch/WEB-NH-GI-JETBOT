@@ -280,3 +280,24 @@ export async function incrementProjectLikes(projectId: number) {
     throw new Error('Failed to update project evaluation.', { cause: error });
   }
 }
+
+export async function updateProjectThumbnail(
+  projectId: number,
+  thumbnailUrl: string | null,
+) {
+  try {
+    await ensureDatabaseTables();
+    const updated = await db
+      .update(projects)
+      .set({
+        thumbnailUrl: thumbnailUrl || null,
+      })
+      .where(eq(projects.id, projectId))
+      .returning();
+
+    return updated[0] ?? null;
+  } catch (error) {
+    console.error('Database updateProjectThumbnail failed:', error);
+    throw new Error('Failed to update project thumbnail.', { cause: error });
+  }
+}

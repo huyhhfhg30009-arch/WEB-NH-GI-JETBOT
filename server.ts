@@ -15,6 +15,7 @@ import {
   deleteProject,
   rateProject,
   incrementProjectLikes,
+  updateProjectThumbnail,
 } from './src/db/projects.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -251,6 +252,28 @@ app.post('/api/projects/:id/like', async (req, res) => {
     console.error('Failed to like project:', error);
     const message =
       error instanceof Error ? error.message : 'Failed to like project';
+    res.status(500).json({ error: message });
+  }
+});
+
+// Update a project's thumbnail image (via file upload data URL, Zalo paste, or image URL)
+app.patch('/api/projects/:id/thumbnail', async (req, res) => {
+  try {
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({ error: 'Invalid project ID' });
+    }
+    const { thumbnailUrl } = req.body || {};
+    const cleanThumb =
+      typeof thumbnailUrl === 'string' && thumbnailUrl.trim()
+        ? thumbnailUrl.trim()
+        : null;
+    const updated = await updateProjectThumbnail(projectId, cleanThumb);
+    res.json({ project: updated });
+  } catch (error: unknown) {
+    console.error('Failed to update project thumbnail:', error);
+    const message =
+      error instanceof Error ? error.message : 'Failed to update thumbnail';
     res.status(500).json({ error: message });
   }
 });
