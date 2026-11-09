@@ -20,7 +20,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { MusicTrack, ShowcaseProject } from '../types.ts';
+import type { FeatureKey, MusicTrack, ShowcaseProject } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -29,6 +29,93 @@ export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId)
 
 const COLLECTION_NAME = 'showcase_projects';
 const MUSIC_COLLECTION_NAME = 'music_tracks';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+function logFirestoreDiagnostics(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.warn('Firestore Diagnostics:', JSON.stringify(errInfo));
+}
+
+export function sanitizeSafeHttpUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return 'https://jetbot.org';
+  if (/^(javascript|vbscript|data|file):/i.test(trimmed)) {
+    return 'https://jetbot.org';
+  }
+  if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed)) {
+    return trimmed.slice(0, 1000);
+  }
+  return `https://${trimmed.replace(/^\/+/, '')}`.slice(0, 1000);
+}
+
+export function sanitizeSafeThumbnailSrc(rawThumb: string | null | undefined): string | null {
+  if (!rawThumb) return null;
+  const trimmed = String(rawThumb).trim();
+  if (!trimmed) return null;
+  // Block dangerous URI schemes and SVG data URLs (which can contain <script>)
+  if (/^(javascript|vbscript|data:text\/html|data:image\/svg)/i.test(trimmed)) {
+    return null;
+  }
+  if (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed.slice(0, 600000);
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed.slice(0, 1000);
+  }
+  if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed)) {
+    return trimmed.slice(0, 1000);
+  }
+  return null;
+}
 
 export async function testFirestoreConnection(): Promise<void> {
   try {
@@ -46,25 +133,40 @@ export async function testFirestoreConnection(): Promise<void> {
 function sanitizeProjectForFirestore(project: ShowcaseProject): ShowcaseProject {
   return {
     id: Number(project.id),
-    title: String(project.title || '').slice(0, 300),
-    author: String(project.author || '').slice(0, 200),
-    webappUrl: String(project.webappUrl || '').slice(0, 1000),
-    thumbnailUrl: project.thumbnailUrl
-      ? String(project.thumbnailUrl).slice(0, 600000)
-      : null,
-    description: String(project.description || '').slice(0, 3000),
+    title: String(project.title || '')
+      .replace(/[<>]/g, '')
+      .trim()
+      .slice(0, 300),
+    author: String(project.author || '')
+      .replace(/[<>]/g, '')
+      .trim()
+      .slice(0, 200),
+    webappUrl: sanitizeSafeHttpUrl(project.webappUrl),
+    thumbnailUrl: sanitizeSafeThumbnailSrc(project.thumbnailUrl),
+    description: String(project.description || '')
+      .replace(/<\s*script/gi, '')
+      .trim()
+      .slice(0, 3000),
     features: Array.isArray(project.features)
-      ? project.features.slice(0, 10)
+      ? (project.features.slice(0, 10) as FeatureKey[])
       : ['model_3d'],
-    likes: Math.max(0, Number(project.likes) || 0),
+    likes: Math.max(0, Math.min(1000000, Number(project.likes) || 0)),
     reviews: Array.isArray(project.reviews)
       ? project.reviews.slice(0, 500).map((r) => ({
           id: Number(r.id) || Date.now(),
           projectId: Number(project.id),
-          reviewerName: String(r.reviewerName || '').slice(0, 120),
+          reviewerName: String(r.reviewerName || '')
+            .replace(/[<>]/g, '')
+            .trim()
+            .slice(0, 120),
           stars: Math.max(1, Math.min(5, Math.round(Number(r.stars) || 5))),
-          comment: r.comment ? String(r.comment).slice(0, 1000) : null,
-          createdAt: String(r.createdAt || new Date().toISOString()),
+          comment: r.comment
+            ? String(r.comment)
+                .replace(/<\s*script/gi, '')
+                .trim()
+                .slice(0, 1000)
+            : null,
+          createdAt: String(r.createdAt || new Date().toISOString()).slice(0, 64),
         }))
       : [],
     createdAt: String(project.createdAt || new Date().toISOString()).slice(0, 64),
@@ -74,12 +176,23 @@ function sanitizeProjectForFirestore(project: ShowcaseProject): ShowcaseProject 
 function sanitizeMusicTrackForFirestore(track: MusicTrack): MusicTrack {
   return {
     id: Number(track.id),
-    title: String(track.title || '').slice(0, 250),
-    artist: String(track.artist || 'Nhạc nền Hub').slice(0, 200),
+    title: String(track.title || '')
+      .replace(/[<>]/g, '')
+      .trim()
+      .slice(0, 250),
+    artist: String(track.artist || 'Nhạc nền Hub')
+      .replace(/[<>]/g, '')
+      .trim()
+      .slice(0, 200),
     sourceType: track.sourceType === 'youtube' ? 'youtube' : 'audio',
-    url: String(track.url || '').slice(0, 2000),
-    youtubeId: track.youtubeId ? String(track.youtubeId).slice(0, 64) : null,
-    addedBy: track.addedBy ? String(track.addedBy).slice(0, 200) : 'Host Quản Trị Viên',
+    url: sanitizeSafeHttpUrl(track.url).slice(0, 2000),
+    youtubeId:
+      track.youtubeId && /^[a-zA-Z0-9_-]{1,64}$/.test(String(track.youtubeId))
+        ? String(track.youtubeId).slice(0, 64)
+        : null,
+    addedBy: track.addedBy
+      ? String(track.addedBy).slice(0, 200)
+      : 'Host Quản Trị Viên',
     createdAt: String(track.createdAt || new Date().toISOString()).slice(0, 64),
   };
 }
@@ -95,12 +208,12 @@ export async function fetchProjectsFromFirestore(): Promise<ShowcaseProject[] | 
     snap.forEach((docSnap) => {
       const data = docSnap.data() as ShowcaseProject;
       if (data && data.id && data.title) {
-        list.push(data);
+        list.push(sanitizeProjectForFirestore(data));
       }
     });
     return list;
   } catch (err) {
-    console.warn('Firestore fetch warning:', err);
+    logFirestoreDiagnostics(err, OperationType.LIST, COLLECTION_NAME);
     return null;
   }
 }
@@ -108,13 +221,13 @@ export async function fetchProjectsFromFirestore(): Promise<ShowcaseProject[] | 
 export async function saveProjectToFirestore(
   project: ShowcaseProject,
 ): Promise<boolean> {
+  const clean = sanitizeProjectForFirestore(project);
+  const docId = `proj_${clean.id}`;
   try {
-    const clean = sanitizeProjectForFirestore(project);
-    const docId = `proj_${clean.id}`;
     await setDoc(doc(firestoreDb, COLLECTION_NAME, docId), clean);
     return true;
   } catch (err) {
-    console.warn('Firestore save warning:', err);
+    logFirestoreDiagnostics(err, OperationType.WRITE, `${COLLECTION_NAME}/${docId}`);
     return false;
   }
 }
@@ -122,12 +235,12 @@ export async function saveProjectToFirestore(
 export async function deleteProjectFromFirestore(
   projectId: number,
 ): Promise<boolean> {
+  const docId = `proj_${projectId}`;
   try {
-    const docId = `proj_${projectId}`;
     await deleteDoc(doc(firestoreDb, COLLECTION_NAME, docId));
     return true;
   } catch (err) {
-    console.warn('Firestore delete warning:', err);
+    logFirestoreDiagnostics(err, OperationType.DELETE, `${COLLECTION_NAME}/${docId}`);
     return false;
   }
 }
@@ -146,7 +259,7 @@ export function subscribeToFirestoreProjects(
       snap.forEach((docSnap) => {
         const data = docSnap.data() as ShowcaseProject;
         if (data && data.id && data.title) {
-          list.push(data);
+          list.push(sanitizeProjectForFirestore(data));
         }
       });
       if (list.length > 0) {
@@ -154,7 +267,7 @@ export function subscribeToFirestoreProjects(
       }
     },
     (err) => {
-      console.warn('Firestore realtime subscription warning:', err);
+      logFirestoreDiagnostics(err, OperationType.LIST, COLLECTION_NAME);
     },
   );
 }
@@ -170,12 +283,12 @@ export async function fetchMusicTracksFromFirestore(): Promise<MusicTrack[] | nu
     snap.forEach((docSnap) => {
       const data = docSnap.data() as MusicTrack;
       if (data && data.id && data.title && data.url) {
-        list.push(data);
+        list.push(sanitizeMusicTrackForFirestore(data));
       }
     });
     return list;
   } catch (err) {
-    console.warn('Firestore music fetch warning:', err);
+    logFirestoreDiagnostics(err, OperationType.LIST, MUSIC_COLLECTION_NAME);
     return null;
   }
 }
@@ -183,13 +296,13 @@ export async function fetchMusicTracksFromFirestore(): Promise<MusicTrack[] | nu
 export async function saveMusicTrackToFirestore(
   track: MusicTrack,
 ): Promise<boolean> {
+  const clean = sanitizeMusicTrackForFirestore(track);
+  const docId = `track_${clean.id}`;
   try {
-    const clean = sanitizeMusicTrackForFirestore(track);
-    const docId = `track_${clean.id}`;
     await setDoc(doc(firestoreDb, MUSIC_COLLECTION_NAME, docId), clean);
     return true;
   } catch (err) {
-    console.warn('Firestore music save warning:', err);
+    logFirestoreDiagnostics(err, OperationType.WRITE, `${MUSIC_COLLECTION_NAME}/${docId}`);
     return false;
   }
 }
@@ -197,12 +310,12 @@ export async function saveMusicTrackToFirestore(
 export async function deleteMusicTrackFromFirestore(
   trackId: number,
 ): Promise<boolean> {
+  const docId = `track_${trackId}`;
   try {
-    const docId = `track_${trackId}`;
     await deleteDoc(doc(firestoreDb, MUSIC_COLLECTION_NAME, docId));
     return true;
   } catch (err) {
-    console.warn('Firestore music delete warning:', err);
+    logFirestoreDiagnostics(err, OperationType.DELETE, `${MUSIC_COLLECTION_NAME}/${docId}`);
     return false;
   }
 }
@@ -221,7 +334,7 @@ export function subscribeToFirestoreMusicTracks(
       snap.forEach((docSnap) => {
         const data = docSnap.data() as MusicTrack;
         if (data && data.id && data.title && data.url) {
-          list.push(data);
+          list.push(sanitizeMusicTrackForFirestore(data));
         }
       });
       if (list.length > 0) {
@@ -229,11 +342,10 @@ export function subscribeToFirestoreMusicTracks(
       }
     },
     (err) => {
-      console.warn('Firestore music subscription warning:', err);
+      logFirestoreDiagnostics(err, OperationType.LIST, MUSIC_COLLECTION_NAME);
     },
   );
 }
 
 export { signInWithPopup, signOut, onAuthStateChanged, firebaseConfig };
 export type { User };
-

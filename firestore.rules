@@ -1,6 +1,10 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -9,19 +13,39 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function isSafeHttpUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 2000
+        && url.matches('^https?://[^\\s<>"]+$');
+    }
+
+    function isSafeThumbnail(thumb) {
+      return thumb == null
+        || (
+          thumb is string
+          && thumb.size() <= 600000
+          && (
+            thumb.matches('^https?://[^\\s<>"]+$')
+            || thumb.matches('^/[^/][^\\s<>"]*$')
+            || thumb.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\\s]+$')
+          )
+        );
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll(['id', 'title', 'author', 'webappUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
         && data.keys().hasOnly(['id', 'userId', 'title', 'author', 'webappUrl', 'thumbnailUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
         && data.id is number
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
         && data.author is string && data.author.size() >= 1 && data.author.size() <= 200
-        && data.webappUrl is string && data.webappUrl.size() >= 4 && data.webappUrl.size() <= 1000
-        && (!('thumbnailUrl' in data) || data.thumbnailUrl == null || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 600000))
+        && isSafeHttpUrl(data.webappUrl) && data.webappUrl.size() <= 1000
+        && (!('thumbnailUrl' in data) || isSafeThumbnail(data.thumbnailUrl))
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 3000
-        && data.features is list && data.features.size() >= 1 && data.features.size() <= 10
-        && data.likes is number && data.likes >= 0
+        && data.features is list && data.features.size() >= 1 && data.features.size() <= 10 && data.features[0] is string
+        && data.likes is number && data.likes >= 0 && data.likes <= 1000000
         && data.reviews is list && data.reviews.size() <= 500
-        && data.createdAt is string && data.createdAt.size() <= 64;
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
     }
 
     function isValidMusicTrack(data) {
@@ -31,29 +55,35 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
         && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 200
         && (data.sourceType == 'youtube' || data.sourceType == 'audio')
-        && data.url is string && data.url.size() >= 4 && data.url.size() <= 2000
-        && (!('youtubeId' in data) || data.youtubeId == null || (data.youtubeId is string && data.youtubeId.size() <= 64))
+        && isSafeHttpUrl(data.url)
+        && (!('youtubeId' in data) || data.youtubeId == null || (data.youtubeId is string && data.youtubeId.size() <= 64 && data.youtubeId.matches('^[a-zA-Z0-9_\\-]+$')))
         && (!('addedBy' in data) || data.addedBy == null || (data.addedBy is string && data.addedBy.size() <= 200))
-        && data.createdAt is string && data.createdAt.size() <= 64;
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
     }
 
     match /test/{docId} {
-      allow read: if isValidId(docId);
+      allow get: if isValidId(docId);
     }
 
     match /showcase_projects/{projectId} {
       allow get: if isValidId(projectId);
-      allow list: if true;
+      allow list: if resource.data.id is number;
       allow create: if isValidId(projectId) && isValidProject(incoming());
-      allow update: if isValidId(projectId) && isValidProject(incoming());
+      allow update: if isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().id == resource.data.id
+        && incoming().createdAt == resource.data.createdAt;
       allow delete: if isValidId(projectId);
     }
 
     match /music_tracks/{trackId} {
       allow get: if isValidId(trackId);
-      allow list: if true;
+      allow list: if resource.data.id is number;
       allow create: if isValidId(trackId) && isValidMusicTrack(incoming());
-      allow update: if isValidId(trackId) && isValidMusicTrack(incoming());
+      allow update: if isValidId(trackId)
+        && isValidMusicTrack(incoming())
+        && incoming().id == resource.data.id
+        && incoming().createdAt == resource.data.createdAt;
       allow delete: if isValidId(trackId);
     }
   }

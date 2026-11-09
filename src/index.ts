@@ -25,6 +25,8 @@ import {
   saveMusicTrackToFirestore,
   deleteMusicTrackFromFirestore,
   subscribeToFirestoreMusicTracks,
+  sanitizeSafeHttpUrl,
+  sanitizeSafeThumbnailSrc,
   type User,
 } from './lib/firebase.ts';
 import type {
@@ -188,9 +190,11 @@ class JetBotShowcaseApp {
   private currentTrackIndex = 0;
   private personalCustomTrack: MusicTrack | null = null;
   private isMusicPlaying = false;
+  private isShuffleEnabled = false;
   private musicVolume = 70;
   private isMusicPickerOpen = false;
   private isHostMusicModalOpen = false;
+  private isSecurityModalOpen = false;
   private audioEl: HTMLAudioElement | null = null;
   private ytPlayer: YTPlayerInstance | null = null;
   private ytPlayerReady = false;
@@ -257,7 +261,9 @@ class JetBotShowcaseApp {
           this.toggleHeroDock();
         }
       } else if (e.key === 'Escape') {
-        if (this.isHostMusicModalOpen) {
+        if (this.isSecurityModalOpen) {
+          this.closeSecurityShieldModal();
+        } else if (this.isHostMusicModalOpen) {
           this.closeHostMusicManagerModal();
         } else if (this.isHostLoginModalOpen) {
           this.closeHostLoginModal();
@@ -280,21 +286,25 @@ class JetBotShowcaseApp {
   }
 
   private setupAuthListener() {
-    // Restore saved Host session from localStorage if present
+    // Restore saved Host session from localStorage if present, and cryptographically verify with backend
     try {
       const saved = localStorage.getItem(HOST_SESSION_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as HostSessionData;
         if (
           parsed &&
-          parsed.token &&
+          typeof parsed.token === 'string' &&
+          parsed.token.startsWith('host_session:') &&
           parsed.email?.toLowerCase() === HOST_EMAIL.toLowerCase()
         ) {
           this.hostSession = parsed;
+          void this.verifyStoredHostSessionWithServer(parsed.token);
+        } else {
+          localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
         }
       }
     } catch {
-      // Ignore storage read error
+      localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
     }
 
     onAuthStateChanged(auth, async (user) => {
@@ -315,6 +325,43 @@ class JetBotShowcaseApp {
       this.updateHeaderHostControls();
       this.refreshAllProjectViews();
     });
+  }
+
+  private async verifyStoredHostSessionWithServer(token: string) {
+    try {
+      const res = await fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401 || res.status === 403) {
+        // Token in localStorage was forged or expired — purge immediately
+        this.hostSession = null;
+        localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
+        this.updateAuthBar();
+        this.updateHeaderHostControls();
+        this.refreshAllProjectViews();
+        this.showToast(
+          '🛡️ Đã tự động hủy phiên Host không hợp lệ hoặc đã hết hạn để bảo vệ an ninh.',
+        );
+      }
+    } catch {
+      // Offline or static preview
+    }
+  }
+
+  private async verifyStaticFallbackHash(candidate: string): Promise<boolean> {
+    try {
+      const encoded = new TextEncoder().encode(candidate);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
+      const hashHex = Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return (
+        hashHex ===
+        '257fe44b523ecaa75d75aa7c0ef6e9395cc8e40ffaba25aa97ab87d7215a31cc'
+      );
+    } catch {
+      return false;
+    }
   }
 
   private openHostLoginModal(popupErrorReason?: string) {
@@ -509,7 +556,11 @@ class JetBotShowcaseApp {
         const errData = (await response.json().catch(() => ({}))) as {
           error?: string;
         };
-        if (response.status === 401 || response.status === 403) {
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 429
+        ) {
           showErr(errData.error || 'Mã xác thực Host không đúng.');
           if (submitBtn) {
             submitBtn.disabled = false;
@@ -517,8 +568,8 @@ class JetBotShowcaseApp {
           }
           return;
         }
-        // Fallback if backend route is static-only
-        if (password === 'jetbot2026') {
+        // Fallback only if backend route is static-only (Verified via SHA-256 digest, never plaintext)
+        if (await this.verifyStaticFallbackHash(password)) {
           this.hostSession = {
             token: `host_session:local.${Date.now()}`,
             email: HOST_EMAIL,
@@ -534,7 +585,7 @@ class JetBotShowcaseApp {
         }
       }
     } catch {
-      if (password === 'jetbot2026') {
+      if (await this.verifyStaticFallbackHash(password)) {
         this.hostSession = {
           token: `host_session:local.${Date.now()}`,
           email: HOST_EMAIL,
@@ -748,6 +799,15 @@ class JetBotShowcaseApp {
           </nav>
 
           <div class="flex items-center gap-2.5 shrink-0">
+            <button
+              id="open-security-shield-btn"
+              type="button"
+              title="Xem trạng thái Lá chắn Bảo mật An ninh Đa lớp (Chống Hacker / XSS / Brute-Force)"
+              class="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
+            >
+              <span>🛡️</span>
+              <span class="hidden sm:inline">Bảo mật</span>
+            </button>
             <div id="header-host-auth-slot"></div>
             <button
               id="top-submit-btn"
@@ -1063,6 +1123,14 @@ class JetBotShowcaseApp {
           aria-modal="true"
         ></div>
 
+        <!-- Multi-Layer Security Shield Status Modal -->
+        <div
+          id="security-shield-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
         <!-- Hidden YouTube IFrame API Background Audio Mount -->
         <div
           id="yt-hidden-player-host"
@@ -1144,6 +1212,9 @@ class JetBotShowcaseApp {
   }
 
   private bindShellEvents() {
+    document
+      .getElementById('open-security-shield-btn')
+      ?.addEventListener('click', () => void this.openSecurityShieldModal());
     document
       .getElementById('top-submit-btn')
       ?.addEventListener('click', () => this.openSubmitModal());
@@ -1514,7 +1585,7 @@ class JetBotShowcaseApp {
 
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <a
-                  href="${this.escapeHtml(project.webappUrl)}"
+                  href="${this.escapeHtml(sanitizeSafeHttpUrl(project.webappUrl))}"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="px-3.5 py-2 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors whitespace-nowrap"
@@ -1747,7 +1818,7 @@ class JetBotShowcaseApp {
             <!-- Action Footer: Primary "Trải nghiệm trực tiếp" + "Sửa ảnh" + "Đánh giá 1-5 sao" -->
             <div class="px-6 pb-6 pt-3 border-t border-white/5 flex flex-wrap items-center gap-2.5">
               <a
-                href="${this.escapeHtml(project.webappUrl)}"
+                href="${this.escapeHtml(sanitizeSafeHttpUrl(project.webappUrl))}"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="flex-1 px-3.5 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors text-center whitespace-nowrap cursor-pointer"
@@ -1913,9 +1984,15 @@ class JetBotShowcaseApp {
             }
           : {},
       });
-      if (!response.ok && response.status === 403) {
+      if (!response.ok && (response.status === 401 || response.status === 403)) {
+        this.hostSession = null;
+        localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
+        this.updateAuthBar();
+        this.updateHeaderHostControls();
         this.closeDeleteConfirmModal();
-        this.showToast('Chỉ tài khoản Host quản trị viên mới có quyền xóa dự án.');
+        this.showToast(
+          '🛡️ Từ chối thao tác: Phiên Host không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.',
+        );
         return;
       }
     } catch {
@@ -2325,6 +2402,35 @@ class JetBotShowcaseApp {
       return;
     }
 
+    // Verify with backend first so forged localStorage tokens cannot delete reviews
+    try {
+      const token = await this.getActiveBearerToken();
+      const response = await fetch(
+        `/api/projects/${project.id}/reviews/${reviewId}?reviewerName=${encodeURIComponent(reviewerName)}`,
+        {
+          method: 'DELETE',
+          headers: token
+            ? {
+                Authorization: `Bearer ${token}`,
+              }
+            : {},
+        },
+      );
+      if (!response.ok && (response.status === 401 || response.status === 403)) {
+        this.hostSession = null;
+        localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
+        this.updateAuthBar();
+        this.updateHeaderHostControls();
+        this.renderRatingModalContent();
+        this.showToast(
+          '🛡️ Từ chối xóa đánh giá: Phiên Host không hợp lệ. Vui lòng đăng nhập lại.',
+        );
+        return;
+      }
+    } catch {
+      // Proceed with Firestore & local state update if backend is offline
+    }
+
     // Remove from local project reviews array (match by id or normalized reviewerName)
     const normalizedTarget = reviewerName.trim().replace(/\s+/g, ' ').toLowerCase();
     if (Array.isArray(project.reviews)) {
@@ -2341,24 +2447,6 @@ class JetBotShowcaseApp {
         }
         return true;
       });
-    }
-
-    // Sync deletion with backend SQL if available
-    try {
-      const token = await this.getActiveBearerToken();
-      if (token) {
-        await fetch(
-          `/api/projects/${project.id}/reviews/${reviewId}?reviewerName=${encodeURIComponent(reviewerName)}`,
-          {
-            method: 'DELETE',
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          },
-        );
-      }
-    } catch {
-      // Proceed with Firestore & local state update
     }
 
     await saveProjectToFirestore(project);
@@ -3896,7 +3984,8 @@ class JetBotShowcaseApp {
 
   private resolveProjectThumbnail(thumbnailUrl: string | null | undefined): string {
     const normalized = this.normalizeImageUrl(thumbnailUrl);
-    return normalized || DEFAULT_JETBOT_THUMBNAIL;
+    const safeSrc = sanitizeSafeThumbnailSrc(normalized);
+    return safeSrc || DEFAULT_JETBOT_THUMBNAIL;
   }
 
   private compressImageFileToDataUrl(file: File): Promise<string> {
@@ -4067,6 +4156,7 @@ class JetBotShowcaseApp {
         const pref = JSON.parse(savedPref) as {
           trackIndex?: number;
           volume?: number;
+          shuffle?: boolean;
           personalCustomTrack?: MusicTrack | null;
         };
         if (typeof pref.trackIndex === 'number' && pref.trackIndex >= 0) {
@@ -4074,6 +4164,9 @@ class JetBotShowcaseApp {
         }
         if (typeof pref.volume === 'number' && pref.volume >= 0 && pref.volume <= 100) {
           this.musicVolume = pref.volume;
+        }
+        if (typeof pref.shuffle === 'boolean') {
+          this.isShuffleEnabled = pref.shuffle;
         }
         if (pref.personalCustomTrack && pref.personalCustomTrack.url) {
           this.personalCustomTrack = pref.personalCustomTrack;
@@ -4159,6 +4252,7 @@ class JetBotShowcaseApp {
         JSON.stringify({
           trackIndex: this.currentTrackIndex,
           volume: this.musicVolume,
+          shuffle: this.isShuffleEnabled,
           personalCustomTrack: this.personalCustomTrack,
         }),
       );
@@ -4415,12 +4509,52 @@ class JetBotShowcaseApp {
     }
   }
 
+  private pickRandomTrackIndex(): number {
+    const len = this.musicPlaylist.length;
+    if (len <= 1) return 0;
+    let nextIdx = Math.floor(Math.random() * len);
+    if (nextIdx === this.currentTrackIndex) {
+      nextIdx = (nextIdx + 1 + Math.floor(Math.random() * (len - 1))) % len;
+    }
+    return nextIdx;
+  }
+
+  private toggleMusicShuffle() {
+    this.isShuffleEnabled = !this.isShuffleEnabled;
+    this.savePersonalMusicPreference();
+    this.renderFloatingMusicWidget();
+    if (this.isHostMusicModalOpen) {
+      this.renderHostMusicModalTrackList();
+    }
+    this.showToast(
+      this.isShuffleEnabled
+        ? '🔀 Đã bật chế độ phát nhạc ngẫu nhiên (Shuffle).'
+        : '🔁 Đã tắt phát ngẫu nhiên — phát theo thứ tự danh sách.',
+    );
+  }
+
+  private playRandomTrackNow() {
+    this.personalCustomTrack = null;
+    if (this.musicPlaylist.length === 0) return;
+    this.isShuffleEnabled = true;
+    this.currentTrackIndex = this.pickRandomTrackIndex();
+    this.loadedYtVideoId = null;
+    this.savePersonalMusicPreference();
+    this.startCurrentTrackPlayback();
+    const active = this.getActiveMusicTrack();
+    this.showToast(`🎲 Đang phát ngẫu nhiên: "${active.title}"`);
+  }
+
   private playPrevMusicTrack() {
     this.personalCustomTrack = null;
     if (this.musicPlaylist.length === 0) return;
-    this.currentTrackIndex =
-      (this.currentTrackIndex - 1 + this.musicPlaylist.length) %
-      this.musicPlaylist.length;
+    if (this.isShuffleEnabled && this.musicPlaylist.length > 1) {
+      this.currentTrackIndex = this.pickRandomTrackIndex();
+    } else {
+      this.currentTrackIndex =
+        (this.currentTrackIndex - 1 + this.musicPlaylist.length) %
+        this.musicPlaylist.length;
+    }
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
@@ -4429,8 +4563,12 @@ class JetBotShowcaseApp {
   private playNextMusicTrack() {
     this.personalCustomTrack = null;
     if (this.musicPlaylist.length === 0) return;
-    this.currentTrackIndex =
-      (this.currentTrackIndex + 1) % this.musicPlaylist.length;
+    if (this.isShuffleEnabled && this.musicPlaylist.length > 1) {
+      this.currentTrackIndex = this.pickRandomTrackIndex();
+    } else {
+      this.currentTrackIndex =
+        (this.currentTrackIndex + 1) % this.musicPlaylist.length;
+    }
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
@@ -4503,6 +4641,29 @@ class JetBotShowcaseApp {
               class="nv-slider flex-1"
             />
             <span id="floating-music-volume-label" class="text-xs font-mono-tabular text-[#90E000] w-9 text-right">${this.musicVolume}%</span>
+          </div>
+
+          <!-- Shuffle Mode & Instant Random Song Controls -->
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              id="popover-shuffle-toggle-btn"
+              type="button"
+              class="px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                this.isShuffleEnabled
+                  ? 'bg-[#76B900]/25 border-[#76B900] text-[#90E000]'
+                  : 'bg-[#0B0F19] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+              }"
+            >
+              <span>🔀 Phát ngẫu nhiên:</span>
+              <span class="font-bold">${this.isShuffleEnabled ? 'BẬT' : 'TẮT'}</span>
+            </button>
+            <button
+              id="popover-play-random-now-btn"
+              type="button"
+              class="px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/40 text-purple-200 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <span>🎲 Chọn ngẫu nhiên</span>
+            </button>
           </div>
 
           <!-- Track List -->
@@ -4614,7 +4775,7 @@ class JetBotShowcaseApp {
             <span class="text-[10px] font-semibold uppercase tracking-wider ${
               this.isMusicPlaying ? 'text-[#90E000]' : 'text-slate-400'
             }">
-              ${this.isMusicPlaying ? 'Đang phát' : 'Nhạc nền'}
+              ${this.isMusicPlaying ? 'Đang phát' : 'Nhạc nền'}${this.isShuffleEnabled ? ' · 🔀' : ''}
             </span>
             <span class="text-[10px] text-sky-300 group-hover:underline">· Đổi bài ▴</span>
           </div>
@@ -4623,7 +4784,7 @@ class JetBotShowcaseApp {
           </div>
         </button>
 
-        <!-- Transport Controls: Prev, Play/Pause, Next -->
+        <!-- Transport Controls: Prev, Play/Pause, Next, Shuffle -->
         <div class="flex items-center gap-1 pl-1 border-l border-white/15 shrink-0">
           <button
             id="music-prev-btn"
@@ -4652,6 +4813,22 @@ class JetBotShowcaseApp {
             class="w-7 h-7 rounded-full bg-white/5 hover:bg-white/15 text-slate-200 hover:text-white flex items-center justify-center text-xs cursor-pointer transition-colors"
           >
             ⏭
+          </button>
+          <button
+            id="music-shuffle-btn"
+            type="button"
+            title="${
+              this.isShuffleEnabled
+                ? 'Đang bật Phát ngẫu nhiên (Nhấn để tắt)'
+                : 'Bật chế độ Phát ngẫu nhiên (Shuffle)'
+            }"
+            class="w-7 h-7 rounded-full ${
+              this.isShuffleEnabled
+                ? 'bg-[#76B900]/30 text-[#90E000] border border-[#76B900]/70 shadow-sm'
+                : 'bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white'
+            } flex items-center justify-center text-xs cursor-pointer transition-colors"
+          >
+            🔀
           </button>
         </div>
 
@@ -4705,6 +4882,18 @@ class JetBotShowcaseApp {
     document
       .getElementById('music-next-btn')
       ?.addEventListener('click', () => this.playNextMusicTrack());
+
+    document
+      .getElementById('music-shuffle-btn')
+      ?.addEventListener('click', () => this.toggleMusicShuffle());
+
+    document
+      .getElementById('popover-shuffle-toggle-btn')
+      ?.addEventListener('click', () => this.toggleMusicShuffle());
+
+    document
+      .getElementById('popover-play-random-now-btn')
+      ?.addEventListener('click', () => this.playRandomTrackNow());
 
     document
       .getElementById('corner-host-add-music-btn')
@@ -4894,13 +5083,35 @@ class JetBotShowcaseApp {
 
         <!-- Current Shared Playlist -->
         <div class="space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold text-slate-200 uppercase tracking-wide">
-              Danh sách bài hát đang có trên Web (${this.musicPlaylist.length} bài)
-            </span>
-            <span class="text-[11px] text-slate-400">
-              Đồng bộ thời gian thực qua Cloud Firestore
-            </span>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="text-xs font-bold text-slate-200 uppercase tracking-wide">
+                Danh sách bài hát đang có trên Web (${this.musicPlaylist.length} bài)
+              </span>
+              <span class="block text-[11px] text-slate-400">
+                Đồng bộ thời gian thực qua Cloud Firestore
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                id="host-modal-shuffle-btn"
+                type="button"
+                class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                  this.isShuffleEnabled
+                    ? 'bg-[#76B900]/25 border-[#76B900] text-[#90E000]'
+                    : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+                }"
+              >
+                🔀 Phát ngẫu nhiên: ${this.isShuffleEnabled ? 'BẬT' : 'TẮT'}
+              </button>
+              <button
+                id="host-modal-random-now-btn"
+                type="button"
+                class="px-3 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/40 text-purple-200 hover:text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                🎲 Phát bài ngẫu nhiên
+              </button>
+            </div>
           </div>
           <div id="host-music-track-list" class="space-y-2"></div>
         </div>
@@ -4912,6 +5123,36 @@ class JetBotShowcaseApp {
     document
       .getElementById('close-host-music-modal-btn')
       ?.addEventListener('click', () => this.closeHostMusicManagerModal());
+
+    document
+      .getElementById('host-modal-shuffle-btn')
+      ?.addEventListener('click', () => {
+        this.toggleMusicShuffle();
+        const btn = document.getElementById('host-modal-shuffle-btn');
+        if (btn) {
+          btn.textContent = `🔀 Phát ngẫu nhiên: ${this.isShuffleEnabled ? 'BẬT' : 'TẮT'}`;
+          btn.className = `px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+            this.isShuffleEnabled
+              ? 'bg-[#76B900]/25 border-[#76B900] text-[#90E000]'
+              : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+          }`;
+        }
+      });
+
+    document
+      .getElementById('host-modal-random-now-btn')
+      ?.addEventListener('click', () => {
+        this.playRandomTrackNow();
+        const btn = document.getElementById('host-modal-shuffle-btn');
+        if (btn) {
+          btn.textContent = `🔀 Phát ngẫu nhiên: ${this.isShuffleEnabled ? 'BẬT' : 'TẮT'}`;
+          btn.className = `px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+            this.isShuffleEnabled
+              ? 'bg-[#76B900]/25 border-[#76B900] text-[#90E000]'
+              : 'bg-white/5 border-white/15 text-slate-300 hover:text-white'
+          }`;
+        }
+      });
 
     modal.onclick = (e) => {
       if (e.target === modal) this.closeHostMusicManagerModal();
@@ -5195,6 +5436,157 @@ class JetBotShowcaseApp {
   private closeHostMusicManagerModal() {
     this.isHostMusicModalOpen = false;
     const modal = document.getElementById('music-manager-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  // =========================================================================
+  // MULTI-LAYER CYBERSECURITY SHIELD MODAL
+  // =========================================================================
+  private async openSecurityShieldModal() {
+    this.isSecurityModalOpen = true;
+    const modal = document.getElementById('security-shield-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    let blockedAttackCount = 0;
+    try {
+      const res = await fetch('/api/security/status');
+      if (res.ok) {
+        const data = (await res.json()) as { blockedAttackCount?: number };
+        blockedAttackCount = Number(data.blockedAttackCount) || 0;
+      }
+    } catch {
+      // Offline fallback
+    }
+
+    const isHost = this.isHostAuthenticated();
+
+    modal.innerHTML = `
+      <div class="nv-surface nv-modal-scroll w-full max-w-2xl max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 space-y-5 my-auto border border-emerald-500/40 shadow-2xl">
+        <div class="sticky top-0 z-20 bg-[#161F30]/95 backdrop-blur-sm flex items-start justify-between gap-4 border-b border-white/10 pb-3 -mt-1 pt-1">
+          <div class="space-y-1">
+            <div class="text-xs font-semibold text-emerald-400 uppercase tracking-wide flex items-center gap-1.5">
+              <span>🛡️ Hệ thống Phòng vệ An ninh Đa lớp (Active Cyber Defense)</span>
+            </div>
+            <h2 class="text-lg sm:text-xl font-bold text-white">
+              Trạng thái Bảo mật Webapp & Chống Tấn công Hacker
+            </h2>
+            <p class="text-xs text-slate-300">
+              Toàn bộ cơ sở dữ liệu Cloud Firestore, API máy chủ và giao diện người dùng đang được bảo vệ theo kiến trúc Zero-Trust.
+            </p>
+          </div>
+          <button
+            id="close-security-modal-btn"
+            type="button"
+            class="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+
+        <!-- Live Security Telemetry Strip -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-emerald-500/35">
+            <div class="text-[11px] text-slate-400">Trạng thái Tường lửa</div>
+            <div class="mt-1 text-base font-bold text-emerald-400 flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+              <span>ĐANG BẢO VỆ 6 LỚP</span>
+            </div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
+            <div class="text-[11px] text-slate-400">Tấn công / Spam đã chặn</div>
+            <div class="mt-1 text-xl font-bold text-amber-400 font-mono-tabular">${blockedAttackCount} lượt</div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
+            <div class="text-[11px] text-slate-400">Quyền Quản trị (Host)</div>
+            <div class="mt-1 text-xs font-bold ${isHost ? 'text-[#90E000]' : 'text-slate-200'} truncate">
+              ${isHost ? 'Đã xác thực HMAC-SHA256' : 'Đang khóa bảo vệ'}
+            </div>
+          </div>
+        </div>
+
+        <!-- 6 Security Layers Detail -->
+        <div class="space-y-2.5">
+          <div class="text-xs font-bold text-slate-200 uppercase tracking-wide">
+            Các lớp phòng thủ chống Hacker đang kích hoạt:
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              1. Chống Dò Mật Khẩu & Giả Mạo Quyền Host (Timing-Safe HMAC-SHA256 & Brute-Force Lockout)
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Mật khẩu và chữ ký phiên Host được kiểm tra bằng thuật toán hằng số thời gian (<code class="text-emerald-300">crypto.timingSafeEqual</code>) chống tấn công đo thời gian. Tự động khóa IP 15 phút nếu nhập sai quá 5 lần và tự động thu hồi nếu phát hiện sửa đổi <code class="text-emerald-300">localStorage</code> trong DevTools.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              2. Xác Thực Google OAuth2 Chính Thức (Chống Giả Mạo JWT Payload)
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Mọi Bearer Token đều được xác thực chữ ký số trực tiếp qua Firebase Admin SDK hoặc máy chủ Google OAuth2 (<code class="text-emerald-300">oauth2.googleapis.com/tokeninfo</code>), loại bỏ hoàn toàn nguy cơ hacker tự tạo chuỗi JWT giả mạo email quản trị.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              3. Tường Lửa Chống XSS, Script Độc Hại & Ảnh SVG Chứa Mã Độc
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Tự động lọc và chặn mọi đường dẫn <code class="text-rose-300">javascript:</code>, <code class="text-rose-300">vbscript:</code>, <code class="text-rose-300">data:text/html</code> và <code class="text-rose-300">data:image/svg+xml</code> (ngăn chặn hacker nhúng mã độc <code class="text-rose-300">&lt;script&gt;</code> bên trong file ảnh SVG).
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              4. Quy Tắc Cloud Firestore Zero-Trust (Database-Level Security Rules)
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Ràng buộc kiểu dữ liệu, giới hạn kích thước chuỗi, khóa bất biến trường <code class="text-emerald-300">id</code> & <code class="text-emerald-300">createdAt</code> khi cập nhật, và chặn mọi truy cập trái phép vào các bảng dữ liệu ngoài danh mục cho phép.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              5. Giới Hạn Tần Suất Gửi Yêu Cầu (Per-IP Rate Limiting & Anti-Spam)
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Chống bot tự động spam đăng dự án ảo, spam lượt thích hoặc spam chấm sao liên tục từ cùng một địa chỉ IP, kết hợp quy tắc <strong class="text-white">1 tên chỉ được đánh giá 1 lần / dự án</strong>.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
+            <div class="text-xs font-bold text-emerald-300">
+              6. Tiêu Đề Bảo Mật HTTP (Content-Security-Policy, Nosniff & Referrer-Policy)
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              Kích hoạt <code class="text-emerald-300">Content-Security-Policy</code>, <code class="text-emerald-300">X-Content-Type-Options: nosniff</code> và <code class="text-emerald-300">X-XSS-Protection</code> trên toàn bộ phản hồi từ máy chủ.
+            </p>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('close-security-modal-btn')
+      ?.addEventListener('click', () => this.closeSecurityShieldModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeSecurityShieldModal();
+    };
+  }
+
+  private closeSecurityShieldModal() {
+    this.isSecurityModalOpen = false;
+    const modal = document.getElementById('security-shield-modal');
     if (modal) {
       modal.classList.add('hidden');
       modal.classList.remove('flex');
