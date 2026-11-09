@@ -4593,16 +4593,44 @@ class JetBotShowcaseApp {
       this.renderHostMusicModalTrackList();
     }
 
+    // Direct YouTube URL or 11-char ID check
+    const directYtId = this.extractYouTubeId(q);
+    if (directYtId) {
+      this.isSearchingYoutube = false;
+      this.youtubeSearchError = '';
+      this.youtubeSearchResults = [
+        {
+          videoId: directYtId,
+          title: `Video YouTube (${directYtId})`,
+          channel: 'YouTube Video',
+          thumbnail: `https://img.youtube.com/vi/${directYtId}/hqdefault.jpg`,
+          duration: '',
+          url: `https://www.youtube.com/watch?v=${directYtId}`,
+        },
+      ];
+      this.renderFloatingMusicWidget();
+      if (this.isHostMusicModalOpen) {
+        this.renderHostMusicModalTrackList();
+      }
+      return;
+    }
+
     try {
       const res = await fetch(`/api/music/search-youtube?q=${encodeURIComponent(q)}`);
+      const data = (await res.json().catch(() => ({}))) as {
+        results?: YouTubeSearchResult[];
+        error?: string;
+        message?: string;
+      };
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(data.message || 'Không thể tìm kiếm bài hát trên YouTube lúc này.');
+        throw new Error(data.error || data.message || 'Không thể tìm kiếm bài hát trên YouTube lúc này.');
       }
-      const data = (await res.json()) as { results?: YouTubeSearchResult[] };
+      if (data.error) {
+        throw new Error(data.error);
+      }
       this.youtubeSearchResults = data.results || [];
       if (this.youtubeSearchResults.length === 0) {
-        this.youtubeSearchError = 'Không tìm thấy kết quả nào phù hợp trên YouTube.';
+        this.youtubeSearchError = 'Không tìm thấy kết quả nào phù hợp trên YouTube. Bạn hãy thử từ khóa khác hoặc dán trực tiếp link bài hát.';
       }
     } catch (err: unknown) {
       this.youtubeSearchError =
@@ -5865,8 +5893,17 @@ class JetBotShowcaseApp {
       }
       try {
         const res = await fetch(`/api/music/search-youtube?q=${encodeURIComponent(q)}`);
-        if (!res.ok) throw new Error('Không thể tìm kiếm trên YouTube lúc này.');
-        const data = (await res.json()) as { results?: YouTubeSearchResult[] };
+        const data = (await res.json().catch(() => ({}))) as {
+          results?: YouTubeSearchResult[];
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Không thể tìm kiếm trên YouTube lúc này.');
+        }
+        if (data.error) {
+          throw new Error(data.error);
+        }
         const results = data.results || [];
         if (results.length === 0) {
           if (hostModalResultsBox) {

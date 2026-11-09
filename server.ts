@@ -696,123 +696,274 @@ app.get('/api/music', (_req, res) => {
 
 app.get(
   '/api/music/search-youtube',
-  createRateLimiter(60, 60_000),
+  createRateLimiter(120, 60_000),
   async (req, res) => {
     const rawQuery = String(req.query.q || '').trim();
     if (!rawQuery) {
       return res.json({ results: [] });
     }
 
-    const cleanQuery = sanitizeCleanText(rawQuery, 100);
+    const cleanQuery = sanitizeCleanText(rawQuery, 200);
     if (!cleanQuery) {
       return res.json({ results: [] });
     }
 
-    // Check sensitive content in search query
+    // 1. Direct YouTube link or 11-char ID check
+    const directYtMatch = cleanQuery.match(
+      /(?:youtube\.com\/watch\?.*v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|^)([a-zA-Z0-9_-]{11})(?:[&?]|$)/i,
+    );
+    if (directYtMatch?.[1]) {
+      const directId = directYtMatch[1];
+      let directTitle = `YouTube Video (${directId})`;
+      let directAuthor = 'YouTube';
+      let directThumb = `https://img.youtube.com/vi/${directId}/hqdefault.jpg`;
+
+      try {
+        const oembedRes = await fetch(
+          `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${directId}&format=json`,
+          { headers: { 'User-Agent': 'Mozilla/5.0' } },
+        );
+        if (oembedRes.ok) {
+          const odata = (await oembedRes.json()) as {
+            title?: string;
+            author_name?: string;
+            thumbnail_url?: string;
+          };
+          if (odata.title) directTitle = odata.title;
+          if (odata.author_name) directAuthor = odata.author_name;
+          if (odata.thumbnail_url) directThumb = odata.thumbnail_url;
+        }
+      } catch {
+        // Use default fallback metadata
+      }
+
+      const modDirect = scanTextForSensitiveContent(directTitle, 'Tiêu đề', serverModerationConfig);
+      if (modDirect.blocked) {
+        return res.status(422).json({
+          error: modDirect.reason,
+          message: modDirect.reason,
+          results: [],
+        });
+      }
+
+      return res.json({
+        results: [
+          {
+            videoId: directId,
+            title: directTitle.slice(0, 200),
+            channel: directAuthor.slice(0, 100),
+            thumbnail: directThumb,
+            duration: '',
+            url: `https://www.youtube.com/watch?v=${directId}`,
+          },
+        ],
+      });
+    }
+
+    // 2. Sensitive query check
     const modCheck = scanTextForSensitiveContent(cleanQuery, 'Từ khóa tìm kiếm', serverModerationConfig);
     if (modCheck.blocked) {
       return res.status(422).json({
         error: modCheck.reason,
+        message: modCheck.reason,
         results: [],
       });
     }
 
+    const results: YouTubeSearchResult[] = [];
+
+    // 3. Strategy 1: YouTube InnerTube API (Direct, fast, and resilient to cloud IP blocks)
     try {
-      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`;
-      const response = await fetch(searchUrl, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept-Language': 'vi,en;q=0.9',
+      const innertubeRes = await fetch(
+        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+            'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+          },
+          body: JSON.stringify({
+            context: {
+              client: {
+                clientName: 'WEB',
+                clientVersion: '2.20240101.00.00',
+                hl: 'vi',
+                gl: 'VN',
+              },
+            },
+            query: cleanQuery,
+          }),
         },
-      });
+      );
 
-      if (!response.ok) {
-        return res.json({ results: [] });
+      if (innertubeRes.ok) {
+        const data = (await innertubeRes.json()) as {
+          contents?: {
+            twoColumnSearchResultsRenderer?: {
+              primaryContents?: {
+                sectionListRenderer?: {
+                  contents?: Array<{
+                    itemSectionRenderer?: {
+                      contents?: Array<{
+                        videoRenderer?: {
+                          videoId?: string;
+                          title?: { runs?: Array<{ text?: string }>; simpleText?: string };
+                          ownerText?: { runs?: Array<{ text?: string }> };
+                          shortBylineText?: { runs?: Array<{ text?: string }> };
+                          thumbnail?: { thumbnails?: Array<{ url?: string }> };
+                          lengthText?: { simpleText?: string };
+                        };
+                      }>;
+                    };
+                  }>;
+                };
+              };
+            };
+          };
+        };
+
+        const sections =
+          data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+
+        for (const sec of sections) {
+          const items = sec?.itemSectionRenderer?.contents || [];
+          for (const item of items) {
+            if (item.videoRenderer) {
+              const vr = item.videoRenderer;
+              const videoId = String(vr.videoId || '');
+              if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+
+              const title =
+                vr.title?.runs?.map((r) => r.text || '').join('') ||
+                vr.title?.simpleText ||
+                '';
+              const channel =
+                vr.ownerText?.runs?.map((r) => r.text || '').join('') ||
+                vr.shortBylineText?.runs?.map((r) => r.text || '').join('') ||
+                'YouTube';
+              const thumbnail =
+                vr.thumbnail?.thumbnails?.[vr.thumbnail.thumbnails.length - 1]?.url ||
+                `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+              const duration = vr.lengthText?.simpleText || '';
+
+              // Filter out any sensitive search results
+              const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
+              if (!checkTitle.blocked && !results.some((r) => r.videoId === videoId)) {
+                results.push({
+                  videoId,
+                  title: title.slice(0, 200),
+                  channel: channel.slice(0, 100),
+                  thumbnail,
+                  duration,
+                  url: `https://www.youtube.com/watch?v=${videoId}`,
+                });
+              }
+
+              if (results.length >= 10) break;
+            }
+          }
+          if (results.length >= 10) break;
+        }
       }
+    } catch (itErr) {
+      console.warn('YouTube InnerTube search failed, attempting HTML fallback:', itErr);
+    }
 
-      const html = await response.text();
-      const match =
-        html.match(/var ytInitialData = ({.*?});<\/script>/s) ||
-        html.match(/window\["ytInitialData"\] = ({.*?});<\/script>/s);
+    // 4. Strategy 2: HTML Scrape Fallback if InnerTube returned no items
+    if (results.length === 0) {
+      try {
+        const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`;
+        const response = await fetch(searchUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept-Language': 'vi,en;q=0.9',
+          },
+        });
 
-      const results: YouTubeSearchResult[] = [];
+        if (response.ok) {
+          const html = await response.text();
+          const match =
+            html.match(/var ytInitialData = ({.*?});<\/script>/s) ||
+            html.match(/window\["ytInitialData"\] = ({.*?});<\/script>/s);
 
-      if (match) {
-        try {
-          const data = JSON.parse(match[1]);
-          const sections =
-            data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
-              ?.sectionListRenderer?.contents || [];
+          if (match) {
+            try {
+              const data = JSON.parse(match[1]);
+              const sections =
+                data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
 
-          for (const sec of sections) {
-            const items = sec?.itemSectionRenderer?.contents || [];
-            for (const item of items) {
-              if (item.videoRenderer) {
-                const vr = item.videoRenderer;
-                const videoId = String(vr.videoId || '');
-                if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+              for (const sec of sections) {
+                const items = sec?.itemSectionRenderer?.contents || [];
+                for (const item of items) {
+                  if (item.videoRenderer) {
+                    const vr = item.videoRenderer;
+                    const videoId = String(vr.videoId || '');
+                    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
 
-                const title =
-                  vr.title?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                  vr.title?.simpleText ||
-                  '';
-                const channel =
-                  vr.ownerText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                  vr.shortBylineText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                  'YouTube';
-                const thumbnail =
-                  vr.thumbnail?.thumbnails?.[0]?.url ||
-                  `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-                const duration = vr.lengthText?.simpleText || '';
+                    const title =
+                      vr.title?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                      vr.title?.simpleText ||
+                      '';
+                    const channel =
+                      vr.ownerText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                      vr.shortBylineText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                      'YouTube';
+                    const thumbnail =
+                      vr.thumbnail?.thumbnails?.[0]?.url ||
+                      `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+                    const duration = vr.lengthText?.simpleText || '';
 
-                // Filter out any sensitive search results
-                const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
-                if (!checkTitle.blocked) {
-                  results.push({
-                    videoId,
-                    title: title.slice(0, 200),
-                    channel: channel.slice(0, 100),
-                    thumbnail,
-                    duration,
-                    url: `https://www.youtube.com/watch?v=${videoId}`,
-                  });
+                    const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
+                    if (!checkTitle.blocked && !results.some((r) => r.videoId === videoId)) {
+                      results.push({
+                        videoId,
+                        title: title.slice(0, 200),
+                        channel: channel.slice(0, 100),
+                        thumbnail,
+                        duration,
+                        url: `https://www.youtube.com/watch?v=${videoId}`,
+                      });
+                    }
+
+                    if (results.length >= 8) break;
+                  }
                 }
-
                 if (results.length >= 8) break;
               }
+            } catch {
+              // Ignore JSON parse failure
             }
-            if (results.length >= 8) break;
           }
-        } catch {
-          // Fallback if parsing fails
-        }
-      }
 
-      // Regex fallback if ytInitialData schema structure changed
-      if (results.length === 0) {
-        const regex = /"videoRenderer":{"videoId":"([a-zA-Z0-9_-]{11})","thumbnail":{"thumbnails":\[{"url":"([^"]+)"/g;
-        let m: RegExpExecArray | null;
-        while ((m = regex.exec(html)) !== null && results.length < 6) {
-          const videoId = m[1];
-          if (!results.some((r) => r.videoId === videoId)) {
-            results.push({
-              videoId,
-              title: `YouTube Video (${videoId})`,
-              channel: 'YouTube Music',
-              thumbnail: m[2],
-              duration: '',
-              url: `https://www.youtube.com/watch?v=${videoId}`,
-            });
+          // Regex fallback
+          if (results.length === 0) {
+            const regex =
+              /"videoRenderer":{"videoId":"([a-zA-Z0-9_-]{11})","thumbnail":{"thumbnails":\[{"url":"([^"]+)"/g;
+            let m: RegExpExecArray | null;
+            while ((m = regex.exec(html)) !== null && results.length < 6) {
+              const videoId = m[1];
+              if (!results.some((r) => r.videoId === videoId)) {
+                results.push({
+                  videoId,
+                  title: `YouTube Video (${videoId})`,
+                  channel: 'YouTube Music',
+                  thumbnail: m[2],
+                  duration: '',
+                  url: `https://www.youtube.com/watch?v=${videoId}`,
+                });
+              }
+            }
           }
         }
+      } catch (htmlErr) {
+        console.warn('YouTube HTML scrape fallback also failed:', htmlErr);
       }
-
-      return res.json({ results });
-    } catch (err) {
-      console.error('YouTube search error:', err);
-      return res.status(500).json({ error: 'Không thể tìm kiếm YouTube lúc này.', results: [] });
     }
+
+    return res.json({ results });
   },
 );
 
