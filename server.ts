@@ -26,8 +26,14 @@ import {
   DEFAULT_MODERATION_CONFIG,
   checkProjectSubmissionModeration,
   checkReviewModeration,
+  scanTextForSensitiveContent,
 } from './src/lib/moderation.ts';
-import type { ModerationConfig, MusicBroadcastState, MusicTrack } from './src/types.ts';
+import type {
+  ModerationConfig,
+  MusicBroadcastState,
+  MusicTrack,
+  YouTubeSearchResult,
+} from './src/types.ts';
 
 let serverMusicPlaylist: MusicTrack[] = [...DEFAULT_MUSIC_PLAYLIST];
 let serverBroadcastState: MusicBroadcastState = {
@@ -687,6 +693,128 @@ app.patch(
 app.get('/api/music', (_req, res) => {
   res.json({ tracks: serverMusicPlaylist });
 });
+
+app.get(
+  '/api/music/search-youtube',
+  createRateLimiter(60, 60_000),
+  async (req, res) => {
+    const rawQuery = String(req.query.q || '').trim();
+    if (!rawQuery) {
+      return res.json({ results: [] });
+    }
+
+    const cleanQuery = sanitizeCleanText(rawQuery, 100);
+    if (!cleanQuery) {
+      return res.json({ results: [] });
+    }
+
+    // Check sensitive content in search query
+    const modCheck = scanTextForSensitiveContent(cleanQuery, 'Từ khóa tìm kiếm', serverModerationConfig);
+    if (modCheck.blocked) {
+      return res.status(422).json({
+        error: modCheck.reason,
+        results: [],
+      });
+    }
+
+    try {
+      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`;
+      const response = await fetch(searchUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept-Language': 'vi,en;q=0.9',
+        },
+      });
+
+      if (!response.ok) {
+        return res.json({ results: [] });
+      }
+
+      const html = await response.text();
+      const match =
+        html.match(/var ytInitialData = ({.*?});<\/script>/s) ||
+        html.match(/window\["ytInitialData"\] = ({.*?});<\/script>/s);
+
+      const results: YouTubeSearchResult[] = [];
+
+      if (match) {
+        try {
+          const data = JSON.parse(match[1]);
+          const sections =
+            data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+              ?.sectionListRenderer?.contents || [];
+
+          for (const sec of sections) {
+            const items = sec?.itemSectionRenderer?.contents || [];
+            for (const item of items) {
+              if (item.videoRenderer) {
+                const vr = item.videoRenderer;
+                const videoId = String(vr.videoId || '');
+                if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+
+                const title =
+                  vr.title?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                  vr.title?.simpleText ||
+                  '';
+                const channel =
+                  vr.ownerText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                  vr.shortBylineText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
+                  'YouTube';
+                const thumbnail =
+                  vr.thumbnail?.thumbnails?.[0]?.url ||
+                  `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+                const duration = vr.lengthText?.simpleText || '';
+
+                // Filter out any sensitive search results
+                const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
+                if (!checkTitle.blocked) {
+                  results.push({
+                    videoId,
+                    title: title.slice(0, 200),
+                    channel: channel.slice(0, 100),
+                    thumbnail,
+                    duration,
+                    url: `https://www.youtube.com/watch?v=${videoId}`,
+                  });
+                }
+
+                if (results.length >= 8) break;
+              }
+            }
+            if (results.length >= 8) break;
+          }
+        } catch {
+          // Fallback if parsing fails
+        }
+      }
+
+      // Regex fallback if ytInitialData schema structure changed
+      if (results.length === 0) {
+        const regex = /"videoRenderer":{"videoId":"([a-zA-Z0-9_-]{11})","thumbnail":{"thumbnails":\[{"url":"([^"]+)"/g;
+        let m: RegExpExecArray | null;
+        while ((m = regex.exec(html)) !== null && results.length < 6) {
+          const videoId = m[1];
+          if (!results.some((r) => r.videoId === videoId)) {
+            results.push({
+              videoId,
+              title: `YouTube Video (${videoId})`,
+              channel: 'YouTube Music',
+              thumbnail: m[2],
+              duration: '',
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+            });
+          }
+        }
+      }
+
+      return res.json({ results });
+    } catch (err) {
+      console.error('YouTube search error:', err);
+      return res.status(500).json({ error: 'Không thể tìm kiếm YouTube lúc này.', results: [] });
+    }
+  },
+);
 
 app.get('/api/music/broadcast', (_req, res) => {
   res.json({

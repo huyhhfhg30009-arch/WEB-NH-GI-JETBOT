@@ -45,8 +45,12 @@ Theo yêu cầu và phản hồi từ Host:
 
 ---
 
-## 3. Kế hoạch Kiểm thử & Xác minh
-1. **Kiểm tra tìm kiếm**: Thử tìm các từ khóa phổ biến ("lofi hip hop", "sơn tùng", "chill synth") và kiểm tra kết quả trả về, bấm phát thử xem video YouTube có phát mượt mà không.
-2. **Kiểm tra thêm bài**: Thêm một bài hát mới khi đang phát bài 1 -> xác minh bài 1 vẫn đang phát liên tục, không bị ngắt quãng.
-3. **Kiểm tra độc lập thiết bị**: Mở 2 tab/thiết bị -> chọn 2 bài khác nhau -> xác minh 2 máy phát 2 bài độc lập, không ảnh hưởng lẫn nhau.
-4. **Kiểm tra Build & Lint**: Chạy `compile_applet` và `lint_applet` để đảm bảo không có lỗi TypeScript hay cú pháp.
+## 4. Trạng thái Hoàn thành (Completed)
+- [x] **API Tìm kiếm YouTube (`server.ts`)**: Đã xây dựng endpoint `/api/music/search-youtube?q=...` với bộ lọc kiểm duyệt nội dung, trích xuất chính xác `videoId`, `title`, `channel`, `thumbnail`, `duration`, `url`.
+- [x] **Tìm kiếm & Phát ngay trên Web (`src/index.ts`)**:
+  - Tích hợp thanh tìm kiếm bài hát YouTube trong Mini Widget nổi (`#floating-music-widget`).
+  - Hiển thị danh sách kết quả kèm ảnh thumbnail, tên kênh, thời lượng và nút `▶ Phát` ngay lập tức.
+  - Tích hợp thanh tìm kiếm bài hát YouTube trong Modal Quản trị Host (`#music-manager-modal`) với nút `+ Thêm vào kho chung` 1-chạm.
+- [x] **Giữ nguyên bài đang phát khi Host thêm bài**: Khi tải/thêm bài hát mới vào kho chung, bài hát đang nghe không bị gián đoạn hay tự động chuyển sang bài mới.
+- [x] **Phát nhạc độc lập trên từng thiết bị**: Kho bài hát được đồng bộ chung qua Cloud Firestore, nhưng mỗi thiết bị tự do chọn bài, dừng/phát và nghe riêng mà không bị ép đồng bộ bài của nhau.
+- [x] **Kiểm thử**: `compile_applet` và `lint_applet` đều hoàn thành xuất sắc 100%. API tìm kiếm đã được kiểm thử thực tế và trả về kết quả mượt mà.

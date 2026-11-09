@@ -71,6 +71,15 @@ export interface MusicTrack {
   createdAt?: string;
 }
 
+export interface YouTubeSearchResult {
+  videoId: string;
+  title: string;
+  channel: string;
+  thumbnail: string;
+  duration?: string;
+  url: string;
+}
+
 export interface MusicBroadcastState {
   currentTrackId: number;
   currentTrack: MusicTrack;
