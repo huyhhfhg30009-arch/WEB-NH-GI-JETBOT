@@ -2349,47 +2349,109 @@ class JetBotShowcaseApp {
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="space-y-1.5">
-              <label for="input-webapp-url" class="block text-xs font-semibold text-slate-200">
-                URL của Webapp (http/https) <span class="text-[#76B900]">*</span>
-              </label>
-              <input
-                id="input-webapp-url"
-                name="webappUrl"
-                type="url"
-                required
-                placeholder="https://your-jetbot-3d-app.vercel.app"
-                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
-              />
+          <div class="space-y-1.5">
+            <label for="input-webapp-url" class="block text-xs font-semibold text-slate-200">
+              URL của Webapp (http/https) <span class="text-[#76B900]">*</span>
+            </label>
+            <input
+              id="input-webapp-url"
+              name="webappUrl"
+              type="url"
+              required
+              placeholder="https://your-jetbot-3d-app.vercel.app"
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+            />
+          </div>
+
+          <!-- Parallel Side-by-Side Image Upload & Image URL Section -->
+          <div class="space-y-2.5 p-4 rounded-xl bg-[#0B0F19]/90 border border-white/15">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-200">
+                Ảnh đại diện / Ảnh chụp màn hình 3D (Chọn 1 trong 2 cách song song bên dưới)
+              </span>
+              <span id="thumbnail-source-badge" class="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-white/10 text-[11px] font-medium">
+                Đang dùng: Ảnh JetBot mặc định
+              </span>
             </div>
 
-            <div class="space-y-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <label for="input-thumbnail-url" class="block text-xs font-semibold text-slate-200">
-                  Ảnh chụp màn hình 3D (Dán URL hoặc tải từ máy)
-                </label>
-                <label
-                  for="input-thumbnail-file"
-                  class="px-2.5 py-0.5 rounded bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/50 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap"
-                >
-                  📁 Tải ảnh từ máy
-                </label>
-                <input
-                  id="input-thumbnail-file"
-                  type="file"
-                  accept="image/*"
-                  class="hidden"
-                />
+            <!-- Hidden final value submitted with form -->
+            <input id="input-thumbnail-final" name="thumbnailFinal" type="hidden" value="" />
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <!-- Column 1: Direct File Upload (Click, Drag & Drop, or Ctrl+V) -->
+              <div
+                id="thumbnail-dropzone"
+                class="p-3.5 rounded-xl bg-[#161F30]/90 border border-dashed border-[#76B900]/60 hover:border-[#76B900] transition-colors flex flex-col justify-between gap-2.5"
+              >
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-[#90E000]">
+                      Cách 1: Tải ảnh trực tiếp từ máy
+                    </span>
+                    <span class="text-[10px] text-slate-300 bg-slate-900/80 px-1.5 py-0.5 rounded border border-white/10">
+                      JPG · PNG · WEBP
+                    </span>
+                  </div>
+                  <p id="uploaded-file-name" class="text-[11px] text-slate-300 leading-relaxed truncate">
+                    Kéo thả ảnh vào đây, bấm nút bên dưới hoặc nhấn <strong class="text-white">Ctrl+V</strong> để dán ảnh chụp màn hình.
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <label
+                    for="input-thumbnail-file"
+                    class="w-full py-2 px-3 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 text-xs font-semibold text-center cursor-pointer transition-colors"
+                  >
+                    📁 Chọn file ảnh từ thiết bị
+                  </label>
+                  <input
+                    id="input-thumbnail-file"
+                    type="file"
+                    accept="image/*"
+                    class="hidden"
+                  />
+                </div>
               </div>
-              <input
-                id="input-thumbnail-url"
-                name="thumbnailUrl"
-                type="text"
-                placeholder="Dán link ảnh (https://, Google Drive, data:image/...) hoặc bấm Tải ảnh"
-                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
-              />
-              <div id="thumbnail-preview-wrap" class="hidden pt-1 flex items-center gap-3">
+
+              <!-- Column 2: Paste Image URL in Parallel -->
+              <div
+                id="thumbnail-url-card"
+                class="p-3.5 rounded-xl bg-[#161F30]/90 border border-white/15 hover:border-slate-400/50 transition-colors flex flex-col justify-between gap-2.5"
+              >
+                <div class="space-y-1">
+                  <label for="input-thumbnail-url" class="block text-xs font-bold text-sky-300">
+                    Cách 2: Dán đường dẫn URL ảnh
+                  </label>
+                  <p class="text-[11px] text-slate-300 leading-relaxed">
+                    Hỗ trợ link <strong class="text-white">https://</strong>, Google Drive, GitHub hoặc địa chỉ hình ảnh sao chép từ web.
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <input
+                    id="input-thumbnail-url"
+                    name="thumbnailUrl"
+                    type="text"
+                    placeholder="https://... hoặc link Google Drive"
+                    class="w-full px-3 py-2 text-xs bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+                  />
+                  <button
+                    id="apply-thumbnail-url-btn"
+                    type="button"
+                    class="px-3 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Thumbnail Preview Bar -->
+            <div
+              id="thumbnail-preview-wrap"
+              class="pt-2 border-t border-white/10 flex items-center justify-between gap-3"
+            >
+              <div class="flex items-center gap-3 min-w-0 flex-1">
                 <img
                   id="thumbnail-live-preview"
                   src="${DEFAULT_JETBOT_THUMBNAIL}"
@@ -2397,17 +2459,22 @@ class JetBotShowcaseApp {
                   referrerpolicy="no-referrer"
                   class="w-20 h-14 object-cover rounded-lg border border-[#76B900]/50 bg-[#0B0F19] shrink-0"
                 />
-                <div class="text-[11px] text-slate-300 space-y-0.5 min-w-0 flex-1">
-                  <div id="thumbnail-preview-status" class="font-semibold text-[#90E000] truncate">Đã nhận diện ảnh hợp lệ</div>
-                  <button
-                    id="clear-thumbnail-btn"
-                    type="button"
-                    class="text-rose-400 hover:text-rose-300 underline cursor-pointer"
-                  >
-                    Xóa ảnh (dùng ảnh mặc định)
-                  </button>
+                <div class="text-xs text-slate-300 space-y-0.5 min-w-0 flex-1">
+                  <div id="thumbnail-preview-status" class="font-semibold text-slate-200 truncate">
+                    Ảnh mặc định NVIDIA JetBot 3D (Sẵn sàng)
+                  </div>
+                  <div class="text-[11px] text-slate-400 truncate">
+                    Ảnh này sẽ hiển thị trên Bảng xếp hạng và Thẻ dự án của bạn.
+                  </div>
                 </div>
               </div>
+              <button
+                id="clear-thumbnail-btn"
+                type="button"
+                class="hidden px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+              >
+                Đặt lại mặc định
+              </button>
             </div>
           </div>
 
@@ -2484,62 +2551,165 @@ class JetBotShowcaseApp {
       if (e.target === modal) this.closeSubmitModal();
     };
 
+    const thumbFinalInput = document.getElementById(
+      'input-thumbnail-final',
+    ) as HTMLInputElement | null;
     const thumbInput = document.getElementById(
       'input-thumbnail-url',
     ) as HTMLInputElement | null;
+    const applyUrlBtn = document.getElementById('apply-thumbnail-url-btn');
     const thumbFileInput = document.getElementById(
       'input-thumbnail-file',
     ) as HTMLInputElement | null;
-    const previewWrap = document.getElementById('thumbnail-preview-wrap');
+    const dropzone = document.getElementById('thumbnail-dropzone');
+    const uploadedFileName = document.getElementById('uploaded-file-name');
+    const sourceBadge = document.getElementById('thumbnail-source-badge');
     const previewImg = document.getElementById(
       'thumbnail-live-preview',
     ) as HTMLImageElement | null;
     const previewStatus = document.getElementById('thumbnail-preview-status');
     const clearThumbBtn = document.getElementById('clear-thumbnail-btn');
 
-    const updateThumbPreview = (rawVal: string) => {
-      if (!previewWrap || !previewImg || !previewStatus) return;
-      const normalized = this.normalizeImageUrl(rawVal);
-      if (!normalized) {
-        previewWrap.classList.add('hidden');
+    const applyThumbnailSource = (
+      rawVal: string,
+      mode: 'upload' | 'url' | 'default',
+      labelDetail?: string,
+    ) => {
+      if (!previewImg || !previewStatus || !thumbFinalInput) return;
+
+      if (mode === 'default' || !rawVal.trim()) {
+        thumbFinalInput.value = '';
+        previewImg.onload = null;
+        previewImg.onerror = null;
+        previewImg.src = DEFAULT_JETBOT_THUMBNAIL;
+        previewStatus.textContent = 'Ảnh mặc định NVIDIA JetBot 3D (Sẵn sàng)';
+        previewStatus.className = 'font-semibold text-slate-200 truncate';
+        if (sourceBadge) {
+          sourceBadge.textContent = 'Đang dùng: Ảnh JetBot mặc định';
+          sourceBadge.className =
+            'px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-white/10 text-[11px] font-medium';
+        }
+        clearThumbBtn?.classList.add('hidden');
         return;
       }
-      previewWrap.classList.remove('hidden');
-      previewStatus.textContent = 'Đang kiểm tra ảnh...';
+
+      const normalized = this.normalizeImageUrl(rawVal);
+      thumbFinalInput.value = normalized;
+      clearThumbBtn?.classList.remove('hidden');
+
+      if (sourceBadge) {
+        if (mode === 'upload') {
+          sourceBadge.textContent = '✓ Đang dùng: Ảnh tải trực tiếp từ máy';
+          sourceBadge.className =
+            'px-2.5 py-0.5 rounded-md bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/60 text-[11px] font-semibold';
+        } else {
+          sourceBadge.textContent = '✓ Đang dùng: Đường dẫn URL ảnh';
+          sourceBadge.className =
+            'px-2.5 py-0.5 rounded-md bg-sky-500/25 text-sky-300 border border-sky-400/60 text-[11px] font-semibold';
+        }
+      }
+
+      previewStatus.textContent = 'Đang tải xem trước ảnh...';
       previewStatus.className = 'font-semibold text-amber-300 truncate';
+
       previewImg.onload = () => {
-        previewStatus.textContent = '✓ Ảnh hiển thị tốt';
+        previewStatus.textContent =
+          mode === 'upload'
+            ? `✓ Đã tải ảnh từ máy (${labelDetail || 'Đã tối ưu hóa'})`
+            : '✓ Đường dẫn URL ảnh hiển thị hợp lệ';
         previewStatus.className = 'font-semibold text-[#90E000] truncate';
       };
       previewImg.onerror = () => {
         previewStatus.textContent =
-          '⚠ Link không phải file ảnh trực tiếp (sẽ tự động dùng ảnh dự phòng nếu lỗi)';
+          '⚠ Không tải được ảnh từ URL này — Hệ thống sẽ dùng ảnh dự phòng nếu giữ nguyên';
         previewStatus.className = 'font-semibold text-amber-400 truncate';
         previewImg.src = DEFAULT_JETBOT_THUMBNAIL;
       };
       previewImg.src = normalized;
     };
 
-    thumbInput?.addEventListener('input', () => {
-      updateThumbPreview(thumbInput.value);
-    });
-
-    thumbFileInput?.addEventListener('change', async () => {
-      const file = thumbFileInput.files?.[0];
-      if (!file || !thumbInput) return;
+    const handleSelectedFile = async (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        this.showToast('Vui lòng chọn file định dạng hình ảnh (JPG, PNG, WEBP).');
+        return;
+      }
       try {
+        if (uploadedFileName) {
+          uploadedFileName.textContent = `Đang xử lý ảnh: ${file.name}...`;
+        }
         const compressedDataUrl = await this.compressImageFileToDataUrl(file);
-        thumbInput.value = compressedDataUrl;
-        updateThumbPreview(compressedDataUrl);
+        if (uploadedFileName) {
+          uploadedFileName.innerHTML = `Đã chọn file: <strong class="text-[#90E000]">${this.escapeHtml(file.name)}</strong>`;
+        }
+        applyThumbnailSource(compressedDataUrl, 'upload', file.name);
       } catch {
         this.showToast('Không thể đọc file ảnh đã chọn.');
       }
+    };
+
+    // Way 1: File input change
+    thumbFileInput?.addEventListener('change', () => {
+      const file = thumbFileInput.files?.[0];
+      if (file) {
+        void handleSelectedFile(file);
+      }
     });
+
+    // Way 1b: Drag & drop image onto dropzone
+    dropzone?.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('border-[#90E000]', 'bg-[#76B900]/10');
+    });
+    dropzone?.addEventListener('dragleave', () => {
+      dropzone.classList.remove('border-[#90E000]', 'bg-[#76B900]/10');
+    });
+    dropzone?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('border-[#90E000]', 'bg-[#76B900]/10');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        void handleSelectedFile(file);
+      }
+    });
+
+    // Way 1c: Paste image from clipboard (Ctrl+V) inside modal
+    modal.onpaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void handleSelectedFile(file);
+            break;
+          }
+        }
+      }
+    };
+
+    // Way 2: URL input in parallel
+    const triggerUrlApply = () => {
+      const val = thumbInput?.value.trim() || '';
+      if (val) {
+        applyThumbnailSource(val, 'url');
+      } else if (!thumbFinalInput?.value.startsWith('data:image/')) {
+        applyThumbnailSource('', 'default');
+      }
+    };
+
+    thumbInput?.addEventListener('input', triggerUrlApply);
+    applyUrlBtn?.addEventListener('click', triggerUrlApply);
 
     clearThumbBtn?.addEventListener('click', () => {
       if (thumbInput) thumbInput.value = '';
       if (thumbFileInput) thumbFileInput.value = '';
-      previewWrap?.classList.add('hidden');
+      if (uploadedFileName) {
+        uploadedFileName.innerHTML =
+          'Kéo thả ảnh vào đây, bấm nút bên dưới hoặc nhấn <strong class="text-white">Ctrl+V</strong> để dán ảnh chụp màn hình.';
+      }
+      applyThumbnailSource('', 'default');
     });
 
     const form = document.getElementById(
@@ -2555,6 +2725,7 @@ class JetBotShowcaseApp {
     this.isSubmitModalOpen = false;
     const modal = document.getElementById('submission-modal');
     if (modal) {
+      modal.onpaste = null;
       modal.classList.add('hidden');
       modal.classList.remove('flex');
       modal.innerHTML = '';
@@ -2658,8 +2829,9 @@ class JetBotShowcaseApp {
     const title = String(formData.get('title') || '').trim();
     const author = String(formData.get('author') || '').trim();
     let webappUrl = String(formData.get('webappUrl') || '').trim();
+    const finalThumb = String(formData.get('thumbnailFinal') || '').trim();
     const rawThumbnailUrl = String(formData.get('thumbnailUrl') || '').trim();
-    const thumbnailUrl = this.normalizeImageUrl(rawThumbnailUrl);
+    const thumbnailUrl = this.normalizeImageUrl(finalThumb || rawThumbnailUrl);
     const description = String(formData.get('description') || '').trim();
     const features = formData
       .getAll('features')
