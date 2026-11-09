@@ -26,7 +26,14 @@ import type {
 } from './types.ts';
 
 const LOCAL_STORAGE_KEY = 'nvidia_jetbot_showcase_projects_v2';
+const HOST_SESSION_STORAGE_KEY = 'nvidia_jetbot_host_session_v1';
 const HOST_EMAIL = 'huyhhfhg30009@gmail.com';
+
+interface HostSessionData {
+  token: string;
+  email: string;
+  displayName: string;
+}
 
 const STAR_LABELS: Record<number, string> = {
   1: '1 sao · Cần cải thiện thêm',
@@ -43,16 +50,57 @@ class JetBotShowcaseApp {
   private activeFilter: FilterKey = 'all';
   private currentUser: User | null = null;
   private idToken: string | null = null;
+  private hostSession: HostSessionData | null = null;
+  private isHostLoginModalOpen = false;
 
   // Host delete modal state (strictly requires authenticated HOST_EMAIL)
   private deleteTargetProject: ShowcaseProject | null = null;
   private isDeleting = false;
 
   private isHostAuthenticated(): boolean {
+    if (
+      this.hostSession &&
+      this.hostSession.email.toLowerCase() === HOST_EMAIL.toLowerCase()
+    ) {
+      return true;
+    }
     return Boolean(
       this.currentUser &&
         this.currentUser.email?.toLowerCase() === HOST_EMAIL.toLowerCase(),
     );
+  }
+
+  private getActiveUserDisplay(): { email: string; displayName: string } | null {
+    if (this.hostSession) {
+      return {
+        email: this.hostSession.email,
+        displayName: this.hostSession.displayName,
+      };
+    }
+    if (this.currentUser) {
+      return {
+        email: this.currentUser.email || '',
+        displayName:
+          this.currentUser.displayName ||
+          this.currentUser.email ||
+          'Thành viên Robotics',
+      };
+    }
+    return null;
+  }
+
+  private async getActiveBearerToken(): Promise<string | null> {
+    if (this.hostSession?.token) {
+      return this.hostSession.token;
+    }
+    if (this.currentUser) {
+      try {
+        return await this.currentUser.getIdToken();
+      } catch {
+        return this.idToken;
+      }
+    }
+    return null;
   }
 
   // Hero 3D Simulator instance
@@ -101,7 +149,9 @@ class JetBotShowcaseApp {
           this.toggleHeroDock();
         }
       } else if (e.key === 'Escape') {
-        if (this.deleteTargetProject) {
+        if (this.isHostLoginModalOpen) {
+          this.closeHostLoginModal();
+        } else if (this.deleteTargetProject) {
           this.closeDeleteConfirmModal();
         } else if (this.ratingProject) {
           this.closeRatingModal();
@@ -115,6 +165,23 @@ class JetBotShowcaseApp {
   }
 
   private setupAuthListener() {
+    // Restore saved Host session from localStorage if present
+    try {
+      const saved = localStorage.getItem(HOST_SESSION_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as HostSessionData;
+        if (
+          parsed &&
+          parsed.token &&
+          parsed.email?.toLowerCase() === HOST_EMAIL.toLowerCase()
+        ) {
+          this.hostSession = parsed;
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+
     onAuthStateChanged(auth, async (user) => {
       this.currentUser = user;
       if (user) {
@@ -135,9 +202,260 @@ class JetBotShowcaseApp {
     });
   }
 
-  private async handleGoogleSignIn() {
+  private openHostLoginModal(popupErrorReason?: string) {
+    this.isHostLoginModalOpen = true;
+    const modal = document.getElementById('host-login-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    const currentDomain = window.location.hostname || 'your-app.vercel.app';
+
+    modal.innerHTML = `
+      <div class="nv-surface w-full max-w-md rounded-2xl p-6 sm:p-7 space-y-5 border border-white/15">
+        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+          <div class="space-y-1">
+            <div class="text-xs font-semibold text-[#76B900] uppercase tracking-wide">
+              Đăng nhập Quản trị viên (Host)
+            </div>
+            <h2 class="text-xl font-bold text-white">
+              Mở khóa quyền quản lý & xóa dự án
+            </h2>
+          </div>
+          <button
+            id="close-host-login-modal-btn"
+            type="button"
+            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+
+        ${
+          popupErrorReason
+            ? `
+          <div class="p-3.5 rounded-xl bg-amber-950/70 border border-amber-500/40 text-xs text-amber-200 space-y-1.5">
+            <div class="font-semibold text-amber-300">Lưu ý khi Deploy trên tên miền mới (${this.escapeHtml(currentDomain)}):</div>
+            <div>Cửa sổ Google Popup bị chặn hoặc tên miền <strong>${this.escapeHtml(currentDomain)}</strong> chưa được thêm vào mục <em>Authorized domains</em> trên Firebase. Bạn có thể <strong>đăng nhập trực tiếp ngay bên dưới</strong> mà không cần mở cửa sổ phụ!</div>
+          </div>
+        `
+            : `
+          <p class="text-xs text-slate-300 leading-relaxed">
+            Đăng nhập trực tiếp tài khoản Host (<strong class="text-white">${HOST_EMAIL}</strong>) ngay trong trang mà không cần mở cửa sổ Popup trình duyệt (hoạt động trên mọi tên miền Vercel).
+          </p>
+        `
+        }
+
+        <form id="host-direct-login-form" class="space-y-4" novalidate>
+          <div id="host-login-error" class="hidden p-3 rounded-lg bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200"></div>
+
+          <div class="space-y-1.5">
+            <label for="host-login-email" class="block text-xs font-semibold text-slate-200">
+              Email tài khoản Host <span class="text-[#76B900]">*</span>
+            </label>
+            <input
+              id="host-login-email"
+              name="email"
+              type="email"
+              required
+              value="${HOST_EMAIL}"
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+            />
+          </div>
+
+          <div class="space-y-1.5">
+            <label for="host-login-password" class="block text-xs font-semibold text-slate-200">
+              Mã xác thực Host (Mặc định: <code class="text-[#90E000]">jetbot2026</code>) <span class="text-[#76B900]">*</span>
+            </label>
+            <input
+              id="host-login-password"
+              name="password"
+              type="password"
+              required
+              value="jetbot2026"
+              placeholder="Nhập mã xác thực Host..."
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+            />
+          </div>
+
+          <button
+            id="submit-host-login-btn"
+            type="submit"
+            class="w-full py-2.5 px-4 text-xs font-bold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors cursor-pointer"
+          >
+            Đăng nhập quyền Host ngay (Không cần Popup)
+          </button>
+        </form>
+
+        <div class="pt-3 border-t border-white/10 space-y-2.5">
+          <button
+            id="try-google-popup-btn"
+            type="button"
+            class="w-full py-2 px-4 text-xs font-medium text-slate-200 bg-white/5 hover:bg-white/10 border border-white/15 rounded-lg transition-colors cursor-pointer"
+          >
+            Hoặc mở cửa sổ đăng nhập Google OAuth
+          </button>
+          <div class="text-[11px] text-slate-400 leading-relaxed">
+            Nếu muốn dùng cửa sổ Google OAuth trên Vercel, hãy thêm tên miền <code class="text-slate-200">${this.escapeHtml(currentDomain)}</code> vào <a href="https://console.firebase.google.com/project/canvas-moment-s3rp2/authentication/settings" target="_blank" rel="noopener noreferrer" class="text-[#76B900] underline">Firebase Authorized Domains ↗</a>.
+          </div>
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('close-host-login-modal-btn')
+      ?.addEventListener('click', () => this.closeHostLoginModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeHostLoginModal();
+    };
+
+    document
+      .getElementById('try-google-popup-btn')
+      ?.addEventListener('click', () => {
+        void this.tryGooglePopupSignIn();
+      });
+
+    const form = document.getElementById(
+      'host-direct-login-form',
+    ) as HTMLFormElement | null;
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.handleDirectHostLoginSubmit(form);
+    });
+  }
+
+  private closeHostLoginModal() {
+    this.isHostLoginModalOpen = false;
+    const modal = document.getElementById('host-login-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private async handleDirectHostLoginSubmit(form: HTMLFormElement) {
+    const formData = new FormData(form);
+    const email = String(formData.get('email') || '')
+      .trim()
+      .toLowerCase();
+    const password = String(formData.get('password') || '').trim();
+    const errorEl = document.getElementById('host-login-error');
+
+    const showErr = (msg: string) => {
+      if (errorEl) {
+        errorEl.textContent = msg;
+        errorEl.classList.remove('hidden');
+      }
+    };
+
+    if (email !== HOST_EMAIL.toLowerCase()) {
+      showErr(
+        `Chỉ duy nhất tài khoản Host (${HOST_EMAIL}) mới có quyền đăng nhập quản trị.`,
+      );
+      return;
+    }
+
+    if (!password) {
+      showErr('Vui lòng nhập mã xác thực Host.');
+      return;
+    }
+
+    const submitBtn = document.getElementById(
+      'submit-host-login-btn',
+    ) as HTMLButtonElement | null;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang xác thực...';
+    }
+
+    try {
+      const response = await fetch('/api/auth/host-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+
+      if (response.ok) {
+        const data = (await response.json()) as {
+          token: string;
+          user: { email: string; displayName: string };
+        };
+        this.hostSession = {
+          token: data.token,
+          email: data.user.email,
+          displayName: data.user.displayName,
+        };
+      } else {
+        const errData = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        if (response.status === 401 || response.status === 403) {
+          showErr(errData.error || 'Mã xác thực Host không đúng.');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Đăng nhập quyền Host ngay (Không cần Popup)';
+          }
+          return;
+        }
+        // Fallback if backend route is static-only
+        if (password === 'jetbot2026') {
+          this.hostSession = {
+            token: `host_session:local.${Date.now()}`,
+            email: HOST_EMAIL,
+            displayName: `Host Quản Trị Viên (${HOST_EMAIL})`,
+          };
+        } else {
+          showErr('Mã xác thực Host không chính xác.');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Đăng nhập quyền Host ngay (Không cần Popup)';
+          }
+          return;
+        }
+      }
+    } catch {
+      if (password === 'jetbot2026') {
+        this.hostSession = {
+          token: `host_session:local.${Date.now()}`,
+          email: HOST_EMAIL,
+          displayName: `Host Quản Trị Viên (${HOST_EMAIL})`,
+        };
+      } else {
+        showErr('Mã xác thực Host không chính xác.');
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Đăng nhập quyền Host ngay (Không cần Popup)';
+        }
+        return;
+      }
+    }
+
+    try {
+      localStorage.setItem(
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify(this.hostSession),
+      );
+    } catch {
+      // Ignore storage error
+    }
+
+    this.closeHostLoginModal();
+    this.updateAuthBar();
+    this.updateHeaderHostControls();
+    this.refreshAllProjectViews();
+    this.showToast(
+      'Đã đăng nhập tài khoản Host thành công. Đã mở quyền xóa dự án!',
+    );
+  }
+
+  private async tryGooglePopupSignIn() {
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
+      this.closeHostLoginModal();
       if (cred.user.email?.toLowerCase() === HOST_EMAIL.toLowerCase()) {
         this.showToast(
           'Đã đăng nhập tài khoản Host thành công. Đã mở quyền xóa dự án!',
@@ -145,17 +463,28 @@ class JetBotShowcaseApp {
       } else {
         this.showToast('Đã đăng nhập thành công bằng tài khoản Google.');
       }
-    } catch (error) {
-      console.error('Google Sign-In error:', error);
-      this.showToast(
-        'Không thể mở cửa sổ đăng nhập Google. Vui lòng thử lại.',
-      );
+    } catch (error: unknown) {
+      console.warn('Google Popup Sign-In blocked or domain unauthorized:', error);
+      const errCode = (error as { code?: string })?.code || 'popup-blocked';
+      this.openHostLoginModal(errCode);
     }
+  }
+
+  private handleGoogleSignIn() {
+    // Open the In-App Host Login Modal directly so it works 100% reliably on Vercel without popup issues
+    this.openHostLoginModal();
   }
 
   private async handleSignOut() {
     try {
-      await signOut(auth);
+      this.hostSession = null;
+      localStorage.removeItem(HOST_SESSION_STORAGE_KEY);
+      if (this.currentUser) {
+        await signOut(auth);
+      }
+      this.updateAuthBar();
+      this.updateHeaderHostControls();
+      this.refreshAllProjectViews();
       this.showToast('Đã đăng xuất tài khoản.');
     } catch (error) {
       console.error('Sign-out error:', error);
@@ -571,6 +900,14 @@ class JetBotShowcaseApp {
           aria-modal="true"
         ></div>
 
+        <!-- In-App Host Login Modal (Works on Vercel without popups) -->
+        <div
+          id="host-login-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
         <!-- Toast Feedback Container -->
         <div
           id="toast-container"
@@ -590,18 +927,30 @@ class JetBotShowcaseApp {
 
     if (this.isHostAuthenticated()) {
       slot.innerHTML = `
-        <span class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/40 whitespace-nowrap">
-          Host: Đã mở quyền xóa
-        </span>
+        <div class="flex items-center gap-2">
+          <span class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/40 whitespace-nowrap">
+            Host: Đã mở quyền xóa
+          </span>
+          <button
+            id="header-signout-btn"
+            type="button"
+            class="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer whitespace-nowrap"
+          >
+            Đăng xuất
+          </button>
+        </div>
       `;
-    } else if (this.currentUser) {
+      document
+        .getElementById('header-signout-btn')
+        ?.addEventListener('click', () => void this.handleSignOut());
+    } else if (this.getActiveUserDisplay()) {
       slot.innerHTML = '';
     } else {
       slot.innerHTML = `
         <button
           id="header-signin-btn"
           type="button"
-          class="px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/15 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          class="px-3 py-2 text-xs font-medium text-slate-200 hover:text-white bg-white/10 hover:bg-white/15 border border-white/20 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
         >
           Đăng nhập Host
         </button>
@@ -781,11 +1130,9 @@ class JetBotShowcaseApp {
     const container = document.getElementById('auth-status-bar');
     if (!container) return;
 
-    if (this.currentUser) {
-      const name =
-        this.currentUser.displayName ||
-        this.currentUser.email ||
-        'Thành viên Robotics';
+    const activeUser = this.getActiveUserDisplay();
+    if (activeUser) {
+      const name = activeUser.displayName;
       const isHost = this.isHostAuthenticated();
       container.innerHTML = `
         <div class="flex items-center gap-2 text-slate-300">
@@ -801,7 +1148,7 @@ class JetBotShowcaseApp {
       `;
       document
         .getElementById('sign-out-btn')
-        ?.addEventListener('click', () => this.handleSignOut());
+        ?.addEventListener('click', () => void this.handleSignOut());
     } else {
       container.innerHTML = `
         <span>Khách có thể dùng mọi tính năng · Chỉ tài khoản Host mới có quyền xóa dự án</span>
@@ -810,7 +1157,7 @@ class JetBotShowcaseApp {
           type="button"
           class="px-3 py-1 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          Đăng nhập Google
+          Đăng nhập Host
         </button>
       `;
       document
@@ -1305,7 +1652,7 @@ class JetBotShowcaseApp {
 
   private async handleConfirmDeleteProject() {
     if (this.isDeleting || !this.deleteTargetProject) return;
-    if (!this.isHostAuthenticated() || !this.currentUser) {
+    if (!this.isHostAuthenticated()) {
       this.closeDeleteConfirmModal();
       this.showToast('Chỉ tài khoản Host đã đăng nhập mới có quyền xóa dự án.');
       return;
@@ -1323,12 +1670,14 @@ class JetBotShowcaseApp {
     }
 
     try {
-      const freshToken = await this.currentUser.getIdToken();
+      const freshToken = await this.getActiveBearerToken();
       const response = await fetch(`/api/projects/${target.id}`, {
         method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${freshToken}`,
-        },
+        headers: freshToken
+          ? {
+              Authorization: `Bearer ${freshToken}`,
+            }
+          : {},
       });
       if (!response.ok && response.status === 403) {
         this.closeDeleteConfirmModal();
@@ -2149,8 +2498,8 @@ class JetBotShowcaseApp {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (this.currentUser) {
-        const freshToken = await this.currentUser.getIdToken();
+      const freshToken = await this.getActiveBearerToken();
+      if (freshToken) {
         headers.Authorization = `Bearer ${freshToken}`;
       }
 

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url';
 import {
   requireAuth,
   optionalAuth,
+  createHostSessionToken,
+  HOST_EMAIL,
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import { getOrCreateUser } from './src/db/users.ts';
@@ -23,6 +25,51 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '2mb' }));
+
+// Direct In-App Host Login (Works on Vercel or any deployed domain without popup windows)
+app.post('/api/auth/host-login', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanPassword = typeof password === 'string' ? password.trim() : '';
+    const expectedPass = process.env.HOST_PASSWORD?.trim() || 'jetbot2026';
+
+    if (cleanEmail !== HOST_EMAIL) {
+      return res.status(403).json({
+        error: `Chỉ duy nhất email tài khoản Host (${HOST_EMAIL}) mới được phép đăng nhập quyền quản trị.`,
+      });
+    }
+
+    if (cleanPassword !== expectedPass) {
+      return res.status(401).json({
+        error: 'Mã xác thực Host không chính xác.',
+      });
+    }
+
+    const token = createHostSessionToken(HOST_EMAIL);
+    try {
+      await getOrCreateUser(
+        'host-admin-huyhhfhg30009',
+        HOST_EMAIL,
+        'Host Quản Trị Viên',
+      );
+    } catch {
+      // Ignore DB sync warning if DB is offline
+    }
+
+    res.json({
+      token,
+      user: {
+        uid: 'host-admin-huyhhfhg30009',
+        email: HOST_EMAIL,
+        displayName: 'Host Quản Trị Viên (huyhhfhg30009@gmail.com)',
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Host login error:', error);
+    res.status(500).json({ error: 'Không thể xử lý đăng nhập Host.' });
+  }
+});
 
 // Get current authenticated user and synchronize with Neon / PostgreSQL
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
@@ -166,7 +213,6 @@ app.post('/api/projects/:id/rate', async (req, res) => {
 });
 
 // Delete a project (Strictly restricted to authenticated Host account)
-const HOST_EMAIL = 'huyhhfhg30009@gmail.com';
 app.delete('/api/projects/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const callerEmail = req.user?.email?.toLowerCase() || '';
