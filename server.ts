@@ -22,9 +22,19 @@ import {
   updateProjectThumbnail,
 } from './src/db/projects.ts';
 import { DEFAULT_MUSIC_PLAYLIST } from './src/constants.ts';
-import type { MusicTrack } from './src/types.ts';
+import {
+  DEFAULT_MODERATION_CONFIG,
+  checkProjectSubmissionModeration,
+  checkReviewModeration,
+} from './src/lib/moderation.ts';
+import type { ModerationConfig, MusicTrack } from './src/types.ts';
 
 let serverMusicPlaylist: MusicTrack[] = [...DEFAULT_MUSIC_PLAYLIST];
+let serverModerationConfig: ModerationConfig = {
+  ...DEFAULT_MODERATION_CONFIG,
+  customBannedWords: [...DEFAULT_MODERATION_CONFIG.customBannedWords],
+  blockedLogs: [],
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -376,6 +386,39 @@ app.post(
         });
       }
 
+      // Enforce Sensitive Content Moderation Filter
+      const modCheck = checkProjectSubmissionModeration(
+        {
+          title: cleanTitle,
+          author: cleanAuthor,
+          webappUrl: cleanWebappUrl,
+          thumbnailUrl: cleanThumb,
+          description: cleanDesc,
+        },
+        serverModerationConfig,
+      );
+
+      if (modCheck.blocked) {
+        blockedAttackCount += 1;
+        serverModerationConfig.blockedCount += 1;
+        serverModerationConfig.blockedLogs.unshift({
+          id: Date.now(),
+          targetType: 'project',
+          summary: `${cleanTitle} (${cleanAuthor})`,
+          reason: modCheck.reason,
+          matchedTerm: modCheck.matchedTerm,
+          category: modCheck.category,
+          createdAt: new Date().toISOString(),
+        });
+        serverModerationConfig.blockedLogs =
+          serverModerationConfig.blockedLogs.slice(0, 50);
+
+        return res.status(422).json({
+          error: `🚫 CẤM ĐĂNG TẢI NỘI DUNG NHẠY CẢM: ${modCheck.reason} Bài đăng đã bị hệ thống kiểm duyệt tự động chặn.`,
+          moderation: modCheck,
+        });
+      }
+
       const ALLOWED_FEATURES = new Set([
         'model_3d',
         'control_sim',
@@ -456,6 +499,36 @@ app.post(
         blockedAttackCount += 1;
         return res.status(400).json({
           error: 'Nội dung đánh giá chứa ký tự hoặc mã kịch bản không an toàn.',
+        });
+      }
+
+      // Enforce Sensitive Content Moderation Filter on Review Name & Comment
+      const reviewModCheck = checkReviewModeration(
+        {
+          reviewerName: cleanName,
+          comment: cleanComment,
+        },
+        serverModerationConfig,
+      );
+
+      if (reviewModCheck.blocked) {
+        blockedAttackCount += 1;
+        serverModerationConfig.blockedCount += 1;
+        serverModerationConfig.blockedLogs.unshift({
+          id: Date.now(),
+          targetType: 'review',
+          summary: `Đánh giá bởi "${cleanName}"`,
+          reason: reviewModCheck.reason,
+          matchedTerm: reviewModCheck.matchedTerm,
+          category: reviewModCheck.category,
+          createdAt: new Date().toISOString(),
+        });
+        serverModerationConfig.blockedLogs =
+          serverModerationConfig.blockedLogs.slice(0, 50);
+
+        return res.status(422).json({
+          error: `🚫 CẤM ĐÁNH GIÁ CHỨA NỘI DUNG NHẠY CẢM: ${reviewModCheck.reason}`,
+          moderation: reviewModCheck,
         });
       }
 
@@ -651,6 +724,63 @@ app.delete(
     const trackId = Number(req.params.id);
     serverMusicPlaylist = serverMusicPlaylist.filter((t) => t.id !== trackId);
     res.json({ deletedId: trackId, tracks: serverMusicPlaylist });
+  },
+);
+
+// ============================================================================
+// 7. HOST SENSITIVE CONTENT MODERATION FILTER API
+// ============================================================================
+app.get('/api/moderation', (_req, res) => {
+  res.json({ config: serverModerationConfig });
+});
+
+app.put(
+  '/api/moderation',
+  createRateLimiter(30, 60_000),
+  requireHostAuth,
+  (req: AuthRequest, res) => {
+    const body = (req.body || {}) as Partial<ModerationConfig>;
+    serverModerationConfig = {
+      enabled:
+        typeof body.enabled === 'boolean'
+          ? body.enabled
+          : serverModerationConfig.enabled,
+      blockAdultNsfw:
+        typeof body.blockAdultNsfw === 'boolean'
+          ? body.blockAdultNsfw
+          : serverModerationConfig.blockAdultNsfw,
+      blockGamblingScam:
+        typeof body.blockGamblingScam === 'boolean'
+          ? body.blockGamblingScam
+          : serverModerationConfig.blockGamblingScam,
+      blockProfanityViolence:
+        typeof body.blockProfanityViolence === 'boolean'
+          ? body.blockProfanityViolence
+          : serverModerationConfig.blockProfanityViolence,
+      blockSuspiciousUrls:
+        typeof body.blockSuspiciousUrls === 'boolean'
+          ? body.blockSuspiciousUrls
+          : serverModerationConfig.blockSuspiciousUrls,
+      hideFlaggedFromPublic:
+        typeof body.hideFlaggedFromPublic === 'boolean'
+          ? body.hideFlaggedFromPublic
+          : serverModerationConfig.hideFlaggedFromPublic,
+      customBannedWords: Array.isArray(body.customBannedWords)
+        ? body.customBannedWords
+            .map((w) => sanitizeCleanText(w, 100))
+            .filter(Boolean)
+            .slice(0, 200)
+        : serverModerationConfig.customBannedWords,
+      blockedCount:
+        typeof body.blockedCount === 'number' && body.blockedCount >= 0
+          ? body.blockedCount
+          : serverModerationConfig.blockedCount,
+      blockedLogs: Array.isArray(body.blockedLogs)
+        ? body.blockedLogs.slice(0, 50)
+        : serverModerationConfig.blockedLogs,
+      updatedAt: new Date().toISOString(),
+    };
+    res.json({ config: serverModerationConfig });
   },
 );
 

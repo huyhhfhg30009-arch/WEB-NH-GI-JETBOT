@@ -33,15 +33,19 @@ service cloud.firestore {
         );
     }
 
+    function isNotSensitiveText(str) {
+      return !str.lower().matches('.*(pornhub|xvideos|xnxx|vlxx|onlyfans|khiêu dâm|đồi trụy|phim sex|web sex|tài xỉu|xóc đĩa|cờ bạc|cá độ|kubet|f8bet|địt mẹ|vãi lồn|con đĩ).*');
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll(['id', 'title', 'author', 'webappUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
         && data.keys().hasOnly(['id', 'userId', 'title', 'author', 'webappUrl', 'thumbnailUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
         && data.id is number
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && data.author is string && data.author.size() >= 1 && data.author.size() <= 200
-        && isSafeHttpUrl(data.webappUrl) && data.webappUrl.size() <= 1000
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300 && isNotSensitiveText(data.title)
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 200 && isNotSensitiveText(data.author)
+        && isSafeHttpUrl(data.webappUrl) && data.webappUrl.size() <= 1000 && isNotSensitiveText(data.webappUrl)
         && (!('thumbnailUrl' in data) || isSafeThumbnail(data.thumbnailUrl))
-        && data.description is string && data.description.size() >= 1 && data.description.size() <= 3000
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 3000 && isNotSensitiveText(data.description)
         && data.features is list && data.features.size() >= 1 && data.features.size() <= 10 && data.features[0] is string
         && data.likes is number && data.likes >= 0 && data.likes <= 1000000
         && data.reviews is list && data.reviews.size() <= 500
@@ -52,13 +56,50 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'title', 'artist', 'sourceType', 'url', 'createdAt'])
         && data.keys().hasOnly(['id', 'title', 'artist', 'sourceType', 'url', 'youtubeId', 'addedBy', 'createdAt'])
         && data.id is number
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250 && isNotSensitiveText(data.title)
         && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 200
         && (data.sourceType == 'youtube' || data.sourceType == 'audio')
         && isSafeHttpUrl(data.url)
         && (!('youtubeId' in data) || data.youtubeId == null || (data.youtubeId is string && data.youtubeId.size() <= 64 && data.youtubeId.matches('^[a-zA-Z0-9_\\-]+$')))
         && (!('addedBy' in data) || data.addedBy == null || (data.addedBy is string && data.addedBy.size() <= 200))
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidModerationConfig(data) {
+      return data.keys().hasAll([
+          'enabled',
+          'blockAdultNsfw',
+          'blockGamblingScam',
+          'blockProfanityViolence',
+          'blockSuspiciousUrls',
+          'hideFlaggedFromPublic',
+          'customBannedWords',
+          'blockedCount',
+          'blockedLogs',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'enabled',
+          'blockAdultNsfw',
+          'blockGamblingScam',
+          'blockProfanityViolence',
+          'blockSuspiciousUrls',
+          'hideFlaggedFromPublic',
+          'customBannedWords',
+          'blockedCount',
+          'blockedLogs',
+          'updatedAt'
+        ])
+        && data.enabled is bool
+        && data.blockAdultNsfw is bool
+        && data.blockGamblingScam is bool
+        && data.blockProfanityViolence is bool
+        && data.blockSuspiciousUrls is bool
+        && data.hideFlaggedFromPublic is bool
+        && data.customBannedWords is list && data.customBannedWords.size() <= 200
+        && data.blockedCount is number && data.blockedCount >= 0
+        && data.blockedLogs is list && data.blockedLogs.size() <= 100
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
     match /test/{docId} {
@@ -85,6 +126,11 @@ service cloud.firestore {
         && incoming().id == resource.data.id
         && incoming().createdAt == resource.data.createdAt;
       allow delete: if isValidId(trackId);
+    }
+
+    match /moderation_settings/{docId} {
+      allow get: if isValidId(docId);
+      allow create, update: if isValidId(docId) && isValidModerationConfig(incoming());
     }
   }
 }

@@ -11,6 +11,7 @@ import {
   getFirestore,
   collection,
   doc,
+  getDoc,
   getDocs,
   getDocFromServer,
   setDoc,
@@ -20,7 +21,13 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { FeatureKey, MusicTrack, ShowcaseProject } from '../types.ts';
+import type {
+  FeatureKey,
+  ModerationConfig,
+  MusicTrack,
+  ShowcaseProject,
+} from '../types.ts';
+import { DEFAULT_MODERATION_CONFIG } from './moderation.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -29,6 +36,8 @@ export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId)
 
 const COLLECTION_NAME = 'showcase_projects';
 const MUSIC_COLLECTION_NAME = 'music_tracks';
+const MODERATION_COLLECTION_NAME = 'moderation_settings';
+const MODERATION_DOC_ID = 'config';
 
 export enum OperationType {
   CREATE = 'create',
@@ -343,6 +352,118 @@ export function subscribeToFirestoreMusicTracks(
     },
     (err) => {
       logFirestoreDiagnostics(err, OperationType.LIST, MUSIC_COLLECTION_NAME);
+    },
+  );
+}
+
+function sanitizeModerationConfigForFirestore(
+  cfg: Partial<ModerationConfig>,
+): ModerationConfig {
+  return {
+    enabled: typeof cfg.enabled === 'boolean' ? cfg.enabled : true,
+    blockAdultNsfw:
+      typeof cfg.blockAdultNsfw === 'boolean' ? cfg.blockAdultNsfw : true,
+    blockGamblingScam:
+      typeof cfg.blockGamblingScam === 'boolean' ? cfg.blockGamblingScam : true,
+    blockProfanityViolence:
+      typeof cfg.blockProfanityViolence === 'boolean'
+        ? cfg.blockProfanityViolence
+        : true,
+    blockSuspiciousUrls:
+      typeof cfg.blockSuspiciousUrls === 'boolean'
+        ? cfg.blockSuspiciousUrls
+        : true,
+    hideFlaggedFromPublic:
+      typeof cfg.hideFlaggedFromPublic === 'boolean'
+        ? cfg.hideFlaggedFromPublic
+        : true,
+    customBannedWords: Array.isArray(cfg.customBannedWords)
+      ? cfg.customBannedWords
+          .map((w) => String(w || '').trim().slice(0, 100))
+          .filter(Boolean)
+          .slice(0, 200)
+      : [...DEFAULT_MODERATION_CONFIG.customBannedWords],
+    blockedCount: Math.max(0, Number(cfg.blockedCount) || 0),
+    blockedLogs: Array.isArray(cfg.blockedLogs)
+      ? cfg.blockedLogs.slice(0, 50).map((item) => ({
+          id: Number(item.id) || Date.now(),
+          targetType: item.targetType === 'review' ? 'review' : 'project',
+          summary: String(item.summary || '').slice(0, 200),
+          reason: String(item.reason || '').slice(0, 300),
+          matchedTerm: String(item.matchedTerm || '').slice(0, 100),
+          category: String(item.category || '').slice(0, 120),
+          createdAt: String(item.createdAt || new Date().toISOString()).slice(
+            0,
+            64,
+          ),
+        }))
+      : [],
+    updatedAt: String(cfg.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export async function fetchModerationConfigFromFirestore(): Promise<ModerationConfig | null> {
+  try {
+    const snap = await getDoc(
+      doc(firestoreDb, MODERATION_COLLECTION_NAME, MODERATION_DOC_ID),
+    );
+    if (!snap.exists()) return null;
+    return sanitizeModerationConfigForFirestore(
+      snap.data() as Partial<ModerationConfig>,
+    );
+  } catch (err) {
+    logFirestoreDiagnostics(
+      err,
+      OperationType.GET,
+      `${MODERATION_COLLECTION_NAME}/${MODERATION_DOC_ID}`,
+    );
+    return null;
+  }
+}
+
+export async function saveModerationConfigToFirestore(
+  config: ModerationConfig,
+): Promise<boolean> {
+  const clean = sanitizeModerationConfigForFirestore({
+    ...config,
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    await setDoc(
+      doc(firestoreDb, MODERATION_COLLECTION_NAME, MODERATION_DOC_ID),
+      clean,
+    );
+    return true;
+  } catch (err) {
+    logFirestoreDiagnostics(
+      err,
+      OperationType.WRITE,
+      `${MODERATION_COLLECTION_NAME}/${MODERATION_DOC_ID}`,
+    );
+    return false;
+  }
+}
+
+export function subscribeToFirestoreModerationConfig(
+  onUpdate: (config: ModerationConfig) => void,
+): () => void {
+  return onSnapshot(
+    doc(firestoreDb, MODERATION_COLLECTION_NAME, MODERATION_DOC_ID),
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate(
+          sanitizeModerationConfigForFirestore(
+            snap.data() as Partial<ModerationConfig>,
+          ),
+        );
+      }
+    },
+    (err) => {
+      logFirestoreDiagnostics(
+        err,
+        OperationType.GET,
+        `${MODERATION_COLLECTION_NAME}/${MODERATION_DOC_ID}`,
+      );
     },
   );
 }

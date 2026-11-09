@@ -71,3 +71,33 @@ export interface MusicTrack {
   createdAt?: string;
 }
 
+export interface BlockedContentLog {
+  id: number;
+  targetType: 'project' | 'review';
+  summary: string;
+  reason: string;
+  matchedTerm: string;
+  category: string;
+  createdAt: string;
+}
+
+export interface ModerationConfig {
+  enabled: boolean;
+  blockAdultNsfw: boolean;
+  blockGamblingScam: boolean;
+  blockProfanityViolence: boolean;
+  blockSuspiciousUrls: boolean;
+  hideFlaggedFromPublic: boolean;
+  customBannedWords: string[];
+  blockedCount: number;
+  blockedLogs: BlockedContentLog[];
+  updatedAt: string;
+}
+
+export interface ModerationCheckResult {
+  blocked: boolean;
+  category: string;
+  matchedTerm: string;
+  fieldLabel: string;
+  reason: string;
+}

@@ -122,6 +122,65 @@
         "url",
         "createdAt"
       ]
+    },
+    "ModerationConfig": {
+      "title": "ModerationConfig",
+      "description": "Host sensitive content moderation settings and custom banned keyword list.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether sensitive content auto-blocking is enabled."
+        },
+        "blockAdultNsfw": {
+          "type": "boolean",
+          "description": "Whether 18+/adult content is blocked."
+        },
+        "blockGamblingScam": {
+          "type": "boolean",
+          "description": "Whether gambling/betting/scam content is blocked."
+        },
+        "blockProfanityViolence": {
+          "type": "boolean",
+          "description": "Whether profanity/violence/drugs content is blocked."
+        },
+        "blockSuspiciousUrls": {
+          "type": "boolean",
+          "description": "Whether suspicious domains are blocked."
+        },
+        "hideFlaggedFromPublic": {
+          "type": "boolean",
+          "description": "Whether flagged existing posts are automatically hidden from public view."
+        },
+        "customBannedWords": {
+          "type": "array",
+          "description": "List of custom banned keywords configured by Host."
+        },
+        "blockedCount": {
+          "type": "number",
+          "description": "Total number of blocked sensitive submissions."
+        },
+        "blockedLogs": {
+          "type": "array",
+          "description": "Recent blocked submission audit logs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO update timestamp."
+        }
+      },
+      "required": [
+        "enabled",
+        "blockAdultNsfw",
+        "blockGamblingScam",
+        "blockProfanityViolence",
+        "blockSuspiciousUrls",
+        "hideFlaggedFromPublic",
+        "customBannedWords",
+        "blockedCount",
+        "blockedLogs",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -132,6 +191,10 @@
     "/music_tracks/{trackId}": {
       "schema": "MusicTrack",
       "description": "Stores Host-curated background music tracks for the Showcase Hub."
+    },
+    "/moderation_settings/{docId}": {
+      "schema": "ModerationConfig",
+      "description": "Stores Host sensitive content moderation settings and custom banned word list."
     }
   }
 }

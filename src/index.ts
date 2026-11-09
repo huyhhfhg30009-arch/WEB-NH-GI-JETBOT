@@ -25,14 +25,25 @@ import {
   saveMusicTrackToFirestore,
   deleteMusicTrackFromFirestore,
   subscribeToFirestoreMusicTracks,
+  fetchModerationConfigFromFirestore,
+  saveModerationConfigToFirestore,
+  subscribeToFirestoreModerationConfig,
   sanitizeSafeHttpUrl,
   sanitizeSafeThumbnailSrc,
   type User,
 } from './lib/firebase.ts';
+import {
+  DEFAULT_MODERATION_CONFIG,
+  checkProjectSubmissionModeration,
+  checkReviewModeration,
+  inspectProjectSensitivity,
+} from './lib/moderation.ts';
 import type {
   FeatureKey,
   FilterKey,
   JetBotTelemetry,
+  ModerationCheckResult,
+  ModerationConfig,
   MusicTrack,
   ProjectReview,
   ShowcaseProject,
@@ -42,6 +53,7 @@ const LOCAL_STORAGE_KEY = 'nvidia_jetbot_showcase_projects_v2';
 const HOST_SESSION_STORAGE_KEY = 'nvidia_jetbot_host_session_v1';
 const MUSIC_PLAYLIST_STORAGE_KEY = 'nvidia_jetbot_music_playlist_v1';
 const PERSONAL_MUSIC_PREF_KEY = 'nvidia_jetbot_personal_music_pref_v1';
+const MODERATION_STORAGE_KEY = 'nvidia_jetbot_moderation_config_v1';
 const HOST_EMAIL = 'huyhhfhg30009@gmail.com';
 
 interface YTPlayerInstance {
@@ -195,6 +207,12 @@ class JetBotShowcaseApp {
   private isMusicPickerOpen = false;
   private isHostMusicModalOpen = false;
   private isSecurityModalOpen = false;
+  private isModerationModalOpen = false;
+  private moderationConfig: ModerationConfig = {
+    ...DEFAULT_MODERATION_CONFIG,
+    customBannedWords: [...DEFAULT_MODERATION_CONFIG.customBannedWords],
+    blockedLogs: [],
+  };
   private audioEl: HTMLAudioElement | null = null;
   private ytPlayer: YTPlayerInstance | null = null;
   private ytPlayerReady = false;
@@ -213,7 +231,11 @@ class JetBotShowcaseApp {
     this.setupAuthListener();
     this.initMusicPlayerEngine();
     void testFirestoreConnection();
-    await Promise.all([this.loadProjects(), this.loadMusicPlaylist()]);
+    await Promise.all([
+      this.loadModerationConfig(),
+      this.loadProjects(),
+      this.loadMusicPlaylist(),
+    ]);
 
     // Real-time cloud sync across all visitors & tabs (works on Vercel out of the box)
     subscribeToFirestoreProjects((cloudProjects) => {
@@ -221,6 +243,15 @@ class JetBotShowcaseApp {
         this.projects = cloudProjects;
         this.saveLocalFallback(this.projects);
         this.refreshAllProjectViews();
+      }
+    });
+
+    subscribeToFirestoreModerationConfig((cloudModConfig) => {
+      this.moderationConfig = cloudModConfig;
+      this.saveModerationConfigLocal();
+      this.refreshAllProjectViews();
+      if (this.isModerationModalOpen) {
+        this.renderHostModerationModalContent();
       }
     });
 
@@ -261,7 +292,9 @@ class JetBotShowcaseApp {
           this.toggleHeroDock();
         }
       } else if (e.key === 'Escape') {
-        if (this.isSecurityModalOpen) {
+        if (this.isModerationModalOpen) {
+          this.closeHostModerationModal();
+        } else if (this.isSecurityModalOpen) {
           this.closeSecurityShieldModal();
         } else if (this.isHostMusicModalOpen) {
           this.closeHostMusicManagerModal();
@@ -765,9 +798,32 @@ class JetBotShowcaseApp {
     return out;
   }
 
+  private isProjectFlaggedAsSensitive(project: ShowcaseProject): boolean {
+    if (!this.moderationConfig.enabled) return false;
+    const res = checkProjectSubmissionModeration(
+      {
+        title: project.title,
+        author: project.author,
+        webappUrl: project.webappUrl,
+        thumbnailUrl: project.thumbnailUrl,
+        description: project.description,
+      },
+      this.moderationConfig,
+    );
+    return res.blocked;
+  }
+
   private getFilteredProjects(): ShowcaseProject[] {
     const query = this.searchQuery.trim().toLowerCase();
     return this.projects.filter((project) => {
+      if (
+        this.moderationConfig.enabled &&
+        this.moderationConfig.hideFlaggedFromPublic &&
+        this.isProjectFlaggedAsSensitive(project)
+      ) {
+        return false;
+      }
+
       const matchesFilter =
         this.activeFilter === 'all' ||
         (Array.isArray(project.features) &&
@@ -1131,6 +1187,14 @@ class JetBotShowcaseApp {
           aria-modal="true"
         ></div>
 
+        <!-- Host Sensitive Content Moderation Filter Modal -->
+        <div
+          id="moderation-manager-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
         <!-- Hidden YouTube IFrame API Background Audio Mount -->
         <div
           id="yt-hidden-player-host"
@@ -1168,15 +1232,20 @@ class JetBotShowcaseApp {
       slot.innerHTML = `
         <div class="flex items-center gap-2">
           <button
+            id="header-moderation-btn"
+            type="button"
+            title="Lọc bài nhạy cảm & Quản lý từ khóa cấm (Quyền Host)"
+            class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border border-rose-500/50 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            🚫 Lọc bài nhạy cảm
+          </button>
+          <button
             id="header-add-music-btn"
             type="button"
             class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/60 transition-colors cursor-pointer whitespace-nowrap"
           >
             🎵 + Thêm nhạc nền
           </button>
-          <span class="hidden sm:inline-block px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/40 whitespace-nowrap">
-            Host: Đã mở quyền xóa
-          </span>
           <button
             id="header-signout-btn"
             type="button"
@@ -1186,6 +1255,9 @@ class JetBotShowcaseApp {
           </button>
         </div>
       `;
+      document
+        .getElementById('header-moderation-btn')
+        ?.addEventListener('click', () => this.openHostModerationModal());
       document
         .getElementById('header-add-music-btn')
         ?.addEventListener('click', () => this.openHostMusicManagerModal());
@@ -1392,7 +1464,10 @@ class JetBotShowcaseApp {
           <span>${isHost ? 'Tài khoản Host quản trị:' : 'Tài khoản đã đăng nhập:'} <strong class="${isHost ? 'text-[#76B900]' : 'text-white'}">${this.escapeHtml(name)}</strong></span>
           ${
             isHost
-              ? `<button id="authbar-add-music-btn" type="button" class="px-2.5 py-1 rounded-md bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/50 text-xs font-semibold transition-colors cursor-pointer">🎵 + Thêm nhạc nền</button>`
+              ? `
+                <button id="authbar-moderation-btn" type="button" class="px-2.5 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border border-rose-500/50 text-xs font-semibold transition-colors cursor-pointer">🚫 Lọc bài nhạy cảm</button>
+                <button id="authbar-add-music-btn" type="button" class="px-2.5 py-1 rounded-md bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/50 text-xs font-semibold transition-colors cursor-pointer">🎵 + Thêm nhạc nền</button>
+              `
               : ''
           }
         </div>
@@ -1404,6 +1479,9 @@ class JetBotShowcaseApp {
           Đăng xuất
         </button>
       `;
+      document
+        .getElementById('authbar-moderation-btn')
+        ?.addEventListener('click', () => this.openHostModerationModal());
       document
         .getElementById('authbar-add-music-btn')
         ?.addEventListener('click', () => this.openHostMusicManagerModal());
@@ -1477,7 +1555,18 @@ class JetBotShowcaseApp {
     const container = document.getElementById('leaderboard-container');
     if (!container) return;
 
-    const ranked = [...this.projects]
+    const visibleProjects = this.projects.filter((project) => {
+      if (
+        this.moderationConfig.enabled &&
+        this.moderationConfig.hideFlaggedFromPublic &&
+        this.isProjectFlaggedAsSensitive(project)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const ranked = [...visibleProjects]
       .map((project) => ({
         project,
         stats: this.getProjectRatingStats(project),
@@ -2308,6 +2397,26 @@ class JetBotShowcaseApp {
       return;
     }
 
+    // Enforce Sensitive Content Moderation Filter on Reviewer Name & Comment
+    const reviewModCheck = checkReviewModeration(
+      {
+        reviewerName,
+        comment: comment || null,
+      },
+      this.moderationConfig,
+    );
+    if (reviewModCheck.blocked) {
+      this.recordBlockedContentAttempt(
+        'review',
+        `Đánh giá bởi "${reviewerName}"`,
+        reviewModCheck,
+      );
+      const blockMsg = `🚫 CẤM ĐĂNG NỘI DUNG NHẠY CẢM (${reviewModCheck.category}): ${reviewModCheck.reason}`;
+      showRatingError(blockMsg);
+      this.showToast(`🚫 Đã chặn đánh giá chứa nội dung nhạy cảm!`);
+      return;
+    }
+
     this.isSubmittingRating = true;
     const submitBtn = document.getElementById(
       'submit-rating-btn',
@@ -2328,15 +2437,20 @@ class JetBotShowcaseApp {
         }),
       });
 
-      if (response.status === 409) {
+      if (
+        response.status === 409 ||
+        response.status === 422 ||
+        response.status === 400 ||
+        response.status === 429
+      ) {
         const errData = (await response.json().catch(() => ({}))) as {
           error?: string;
         };
-        const dupMsg =
+        const errMsg =
           errData.error ||
-          `Tên "${reviewerName}" đã đánh giá dự án này rồi! Mỗi tên chỉ được đánh giá 1 lần.`;
-        showRatingError(dupMsg);
-        this.showToast(`⚠ ${dupMsg}`);
+          `Không thể gửi đánh giá (Mã lỗi ${response.status}).`;
+        showRatingError(errMsg);
+        this.showToast(`🚫 ${errMsg}`);
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.textContent = `Gửi đánh giá ${stars} sao`;
@@ -4062,13 +4176,38 @@ class JetBotShowcaseApp {
       return;
     }
 
+    // Strictly forbid & block uploading projects with sensitive content
+    const modCheck = checkProjectSubmissionModeration(
+      {
+        title,
+        author,
+        webappUrl,
+        thumbnailUrl: thumbnailUrl || null,
+        description,
+      },
+      this.moderationConfig,
+    );
+    if (modCheck.blocked) {
+      this.recordBlockedContentAttempt(
+        'project',
+        `${title} (${author})`,
+        modCheck,
+      );
+      const blockMsg = `🚫 CẤM TẢI LÊN NỘI DUNG NHẠY CẢM [${modCheck.category}]: ${modCheck.reason} Hệ thống nghiêm cấm đăng tải các bài có nội dung nhạy cảm.`;
+      showError(blockMsg);
+      this.showToast(
+        `🚫 Cấm đăng tải: Phát hiện nội dung nhạy cảm tại "${modCheck.fieldLabel}"!`,
+      );
+      return;
+    }
+
     this.isSubmitting = true;
     const submitBtn = document.getElementById(
       'confirm-submit-btn',
     ) as HTMLButtonElement | null;
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Đang lưu dự án...';
+      submitBtn.textContent = 'Đang kiểm duyệt & lưu dự án...';
     }
 
     try {
@@ -4092,6 +4231,26 @@ class JetBotShowcaseApp {
           features,
         }),
       });
+
+      if (
+        response.status === 400 ||
+        response.status === 422 ||
+        response.status === 429
+      ) {
+        const errData = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        const errMsg =
+          errData.error ||
+          'Bài đăng bị từ chối do chứa nội dung nhạy cảm hoặc không hợp lệ.';
+        showError(errMsg);
+        this.showToast(`🚫 ${errMsg}`);
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Xác nhận đăng tải lên Hub';
+        }
+        return;
+      }
 
       if (response.ok) {
         const data = (await response.json()) as { project: ShowcaseProject };
@@ -5565,12 +5724,25 @@ class JetBotShowcaseApp {
 
           <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 space-y-1">
             <div class="text-xs font-bold text-emerald-300">
-              6. Tiêu Đề Bảo Mật HTTP (Content-Security-Policy, Nosniff & Referrer-Policy)
+              6. Tiêu Đề Bảo Mật HTTP & Bộ Lọc Cấm Nội Dung Nhạy Cảm (Auto-Moderation)
             </div>
             <p class="text-xs text-slate-300 leading-relaxed">
-              Kích hoạt <code class="text-emerald-300">Content-Security-Policy</code>, <code class="text-emerald-300">X-Content-Type-Options: nosniff</code> và <code class="text-emerald-300">X-XSS-Protection</code> trên toàn bộ phản hồi từ máy chủ.
+              Tự động quét và cấm tải lên các dự án hoặc đánh giá chứa nội dung 18+, cờ bạc, cá độ, ngôn từ tục tĩu, bạo lực hoặc từ khóa cấm của Host.
             </p>
           </div>
+        </div>
+
+        <div class="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs text-slate-400">
+            Đã chặn tổng cộng <strong class="text-rose-400 font-mono-tabular">${this.moderationConfig.blockedCount}</strong> bài đăng / đánh giá nhạy cảm.
+          </div>
+          <button
+            id="security-open-moderation-btn"
+            type="button"
+            class="px-4 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border border-rose-500/50 text-xs font-bold cursor-pointer transition-colors"
+          >
+            🚫 Mở Bảng Lọc Bài Nhạy Cảm (Quyền Host)
+          </button>
         </div>
       </div>
     `;
@@ -5578,6 +5750,13 @@ class JetBotShowcaseApp {
     document
       .getElementById('close-security-modal-btn')
       ?.addEventListener('click', () => this.closeSecurityShieldModal());
+
+    document
+      .getElementById('security-open-moderation-btn')
+      ?.addEventListener('click', () => {
+        this.closeSecurityShieldModal();
+        this.openHostModerationModal();
+      });
 
     modal.onclick = (e) => {
       if (e.target === modal) this.closeSecurityShieldModal();
@@ -5593,6 +5772,666 @@ class JetBotShowcaseApp {
       modal.innerHTML = '';
     }
     document.body.style.overflow = '';
+  }
+
+  // =========================================================================
+  // HOST SENSITIVE CONTENT MODERATION & AUTO-BLOCKING SYSTEM
+  // =========================================================================
+  private async loadModerationConfig() {
+    try {
+      const raw = localStorage.getItem(MODERATION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ModerationConfig>;
+        this.moderationConfig = {
+          ...DEFAULT_MODERATION_CONFIG,
+          ...parsed,
+          customBannedWords: Array.isArray(parsed.customBannedWords)
+            ? parsed.customBannedWords
+            : [...DEFAULT_MODERATION_CONFIG.customBannedWords],
+          blockedLogs: Array.isArray(parsed.blockedLogs)
+            ? parsed.blockedLogs
+            : [],
+        };
+      }
+    } catch {
+      // Ignore storage read error
+    }
+
+    const cloudCfg = await fetchModerationConfigFromFirestore();
+    if (cloudCfg) {
+      this.moderationConfig = cloudCfg;
+      this.saveModerationConfigLocal();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/moderation');
+      if (res.ok) {
+        const data = (await res.json()) as { config?: ModerationConfig };
+        if (data.config) {
+          this.moderationConfig = data.config;
+          this.saveModerationConfigLocal();
+          void saveModerationConfigToFirestore(this.moderationConfig);
+          return;
+        }
+      }
+    } catch {
+      // Ignore offline warning
+    }
+
+    void saveModerationConfigToFirestore(this.moderationConfig);
+  }
+
+  private saveModerationConfigLocal() {
+    try {
+      localStorage.setItem(
+        MODERATION_STORAGE_KEY,
+        JSON.stringify(this.moderationConfig),
+      );
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  private async persistModerationConfig() {
+    this.moderationConfig.updatedAt = new Date().toISOString();
+    this.saveModerationConfigLocal();
+    void saveModerationConfigToFirestore(this.moderationConfig);
+
+    try {
+      const token = await this.getActiveBearerToken();
+      if (token) {
+        await fetch('/api/moderation', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(this.moderationConfig),
+        });
+      }
+    } catch {
+      // Offline fallback
+    }
+    this.refreshAllProjectViews();
+  }
+
+  private recordBlockedContentAttempt(
+    targetType: 'project' | 'review',
+    summary: string,
+    check: ModerationCheckResult,
+  ) {
+    this.moderationConfig.blockedCount =
+      (Number(this.moderationConfig.blockedCount) || 0) + 1;
+    this.moderationConfig.blockedLogs.unshift({
+      id: Date.now(),
+      targetType,
+      summary,
+      reason: check.reason,
+      matchedTerm: check.matchedTerm,
+      category: check.category,
+      createdAt: new Date().toISOString(),
+    });
+    this.moderationConfig.blockedLogs =
+      this.moderationConfig.blockedLogs.slice(0, 50);
+    this.saveModerationConfigLocal();
+    void saveModerationConfigToFirestore(this.moderationConfig);
+  }
+
+  private openHostModerationModal() {
+    if (!this.isHostAuthenticated()) {
+      this.showToast(
+        'Vui lòng đăng nhập tài khoản Host để mở bảng Lọc & Kiểm duyệt bài nhạy cảm.',
+      );
+      this.openHostLoginModal();
+      return;
+    }
+
+    this.isModerationModalOpen = true;
+    const modal = document.getElementById('moderation-manager-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    this.renderHostModerationModalContent();
+  }
+
+  private closeHostModerationModal() {
+    this.isModerationModalOpen = false;
+    const modal = document.getElementById('moderation-manager-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private renderHostModerationModalContent() {
+    const modal = document.getElementById('moderation-manager-modal');
+    if (!modal) return;
+
+    const cfg = this.moderationConfig;
+
+    // Scan existing projects & reviews for any sensitive items
+    const flaggedItems: Array<{
+      project: ShowcaseProject;
+      projectFlagged: ModerationCheckResult;
+      flaggedReviews: Array<{
+        review: ProjectReview;
+        check: ModerationCheckResult;
+      }>;
+    }> = [];
+
+    for (const proj of this.projects) {
+      const report = inspectProjectSensitivity(proj, cfg);
+      if (report.projectFlagged.blocked || report.flaggedReviews.length > 0) {
+        flaggedItems.push({
+          project: proj,
+          projectFlagged: report.projectFlagged,
+          flaggedReviews: report.flaggedReviews,
+        });
+      }
+    }
+
+    modal.innerHTML = `
+      <div class="nv-surface nv-modal-scroll w-full max-w-3xl max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 space-y-5 my-auto border border-rose-500/45 shadow-2xl">
+        <div class="sticky top-0 z-20 bg-[#161F30]/95 backdrop-blur-sm flex items-start justify-between gap-4 border-b border-white/10 pb-3 -mt-1 pt-1">
+          <div class="space-y-1">
+            <div class="text-xs font-semibold text-rose-400 uppercase tracking-wide">
+              Quyền Quản Trị Viên (Host) · Kiểm Duyệt & Chống Nội Dung Nhạy Cảm
+            </div>
+            <h2 class="text-lg sm:text-xl font-bold text-white">
+              🚫 Bộ Lọc Bài Nhạy Cảm & Cấm Đăng Tải Nội Dung Vi Phạm
+            </h2>
+            <p class="text-xs text-slate-300">
+              Tự động chặn ngay lập tức mọi hành vi tải lên dự án hoặc đánh giá có chứa nội dung 18+, cờ bạc, cá độ, ngôn từ tục tĩu, bạo lực hoặc từ khóa trong danh sách cấm của Host.
+            </p>
+          </div>
+          <button
+            id="close-moderation-modal-btn"
+            type="button"
+            class="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+
+        <!-- Status Summary Banner -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border ${
+            cfg.enabled ? 'border-[#76B900]/60' : 'border-rose-500/40'
+          }">
+            <div class="text-[11px] text-slate-400">Trạng thái Cấm bài nhạy cảm</div>
+            <div class="mt-1 text-sm font-bold ${
+              cfg.enabled ? 'text-[#90E000]' : 'text-rose-400'
+            }">
+              ${cfg.enabled ? '✓ ĐANG BẬT CHẶN TỰ ĐỘNG' : '⚠ ĐANG TẮT'}
+            </div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
+            <div class="text-[11px] text-slate-400">Số bài nhạy cảm đã chặn</div>
+            <div class="mt-1 text-xl font-bold text-rose-400 font-mono-tabular">
+              ${cfg.blockedCount} lượt
+            </div>
+          </div>
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
+            <div class="text-[11px] text-slate-400">Bài hiện có bị phát hiện nhạy cảm</div>
+            <div class="mt-1 text-xl font-bold ${
+              flaggedItems.length > 0 ? 'text-amber-400' : 'text-emerald-400'
+            } font-mono-tabular">
+              ${flaggedItems.length} mục
+            </div>
+          </div>
+        </div>
+
+        <!-- 1. Filter Rules Toggles -->
+        <div class="p-4 rounded-xl bg-[#0B0F19] border border-white/15 space-y-3">
+          <div class="text-xs font-bold text-white uppercase tracking-wide">
+            1. Cấu hình Chế độ Cấm & Lọc Nội dung Nhạy cảm:
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-bold text-white">Cấm tải lên bài nhạy cảm (Master)</div>
+                <div class="text-[11px] text-slate-400">Chặn ngay từ lúc bấm nút Đăng tải / Đánh giá</div>
+              </div>
+              <input id="mod-toggle-enabled" type="checkbox" ${cfg.enabled ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-bold text-white">Ẩn bài nhạy cảm khỏi trang công khai</div>
+                <div class="text-[11px] text-slate-400">Tự động lọc ẩn nếu có bài cũ vi phạm từ khóa mới</div>
+              </div>
+              <input id="mod-toggle-hide-public" type="checkbox" ${cfg.hideFlaggedFromPublic ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-semibold text-slate-200">Chặn nội dung 18+ / Khiêu dâm (NSFW)</div>
+                <div class="text-[11px] text-slate-400">Sex, 18+, porn, hentai, đồi trụy, khỏa thân...</div>
+              </div>
+              <input id="mod-toggle-adult" type="checkbox" ${cfg.blockAdultNsfw ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-semibold text-slate-200">Chặn Cờ bạc / Cá độ / Lừa đảo</div>
+                <div class="text-[11px] text-slate-400">Tài xỉu, xóc đĩa, nhà cái, casino, lô đề...</div>
+              </div>
+              <input id="mod-toggle-gambling" type="checkbox" ${cfg.blockGamblingScam ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-semibold text-slate-200">Chặn Tục tĩu / Chửi thề / Bạo lực</div>
+                <div class="text-[11px] text-slate-400">Ngôn từ thô tục, xúc phạm, khủng bố, chất cấm...</div>
+              </div>
+              <input id="mod-toggle-profanity" type="checkbox" ${cfg.blockProfanityViolence ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#161F30] border border-white/10 cursor-pointer">
+              <div>
+                <div class="font-semibold text-slate-200">Chặn Tên miền URL Nhạy cảm / Độc hại</div>
+                <div class="text-[11px] text-slate-400">Ngăn dẫn link sang web đen hoặc web cá cược</div>
+              </div>
+              <input id="mod-toggle-urls" type="checkbox" ${cfg.blockSuspiciousUrls ? 'checked' : ''} class="w-4 h-4 accent-[#76B900] cursor-pointer" />
+            </label>
+          </div>
+        </div>
+
+        <!-- 2. Host Custom Banned Keywords & Domains -->
+        <div class="p-4 rounded-xl bg-[#0B0F19] border border-white/15 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-white uppercase tracking-wide">
+                2. Danh sách Từ khóa & Tên miền cấm tùy chỉnh của Host (${cfg.customBannedWords.length} từ)
+              </div>
+              <p class="text-[11px] text-slate-400">
+                Thêm bất kỳ từ khóa, cụm từ hoặc tên miền nhạy cảm nào bạn muốn cấm tuyệt đối trên cổng trưng bày.
+              </p>
+            </div>
+          </div>
+
+          <form id="host-add-banned-word-form" class="flex flex-col sm:flex-row gap-2" novalidate>
+            <input
+              id="host-new-banned-word-input"
+              type="text"
+              placeholder="Nhập từ khóa hoặc tên miền nhạy cảm cần cấm (có thể nhập nhiều từ cách nhau bằng dấu phẩy)..."
+              class="flex-1 px-3.5 py-2 text-xs sm:text-sm bg-[#161F30] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-rose-400"
+            />
+            <button
+              type="submit"
+              class="px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+            >
+              + Thêm vào danh sách cấm
+            </button>
+          </form>
+
+          <div class="flex flex-wrap gap-1.5 pt-1">
+            ${
+              cfg.customBannedWords.length > 0
+                ? cfg.customBannedWords
+                    .map(
+                      (word, idx) => `
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200">
+                    <span>${this.escapeHtml(word)}</span>
+                    <button
+                      type="button"
+                      data-remove-banned-word-idx="${idx}"
+                      title="Xóa từ khóa này khỏi danh sách cấm"
+                      class="text-rose-400 hover:text-white font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                `,
+                    )
+                    .join('')
+                : '<span class="text-xs text-slate-500">Chưa có từ khóa tùy chỉnh nào (Hệ thống vẫn đang áp dụng hơn 80 từ khóa nhạy cảm mặc định).</span>'
+            }
+          </div>
+        </div>
+
+        <!-- 3. Scan & Clean Existing Projects / Reviews -->
+        <div class="p-4 rounded-xl bg-[#0B0F19] border border-white/15 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-white uppercase tracking-wide">
+                3. Quét & Lọc Bài Nhạy Cảm Trong Các Dự Án Hiện Có
+              </div>
+              <p class="text-[11px] text-slate-400">
+                Kiểm tra toàn bộ ${this.projects.length} dự án và các đánh giá hiện có để phát hiện và xóa ngay lập tức nội dung vi phạm.
+              </p>
+            </div>
+            ${
+              flaggedItems.length > 0
+                ? `
+              <button
+                id="host-purge-all-flagged-btn"
+                type="button"
+                class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer transition-colors"
+              >
+                🗑 Xóa sạch tất cả (${flaggedItems.length}) mục nhạy cảm
+              </button>
+            `
+                : ''
+            }
+          </div>
+
+          ${
+            flaggedItems.length === 0
+              ? `
+            <div class="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+              <span>✓</span>
+              <span>Tuyệt vời! Toàn bộ ${this.projects.length} dự án và các nhận xét hiện tại trên hệ thống đều sạch, không có nội dung nhạy cảm.</span>
+            </div>
+          `
+              : `
+            <div class="space-y-2 max-h-56 overflow-y-auto nv-modal-scroll pr-1">
+              ${flaggedItems
+                .map(
+                  (item) => `
+                <div class="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div class="space-y-1 min-w-0 flex-1">
+                    <div class="text-xs font-bold text-white truncate">
+                      Dự án: ${this.escapeHtml(item.project.title)} — Tác giả: ${this.escapeHtml(item.project.author)}
+                    </div>
+                    ${
+                      item.projectFlagged.blocked
+                        ? `<div class="text-[11px] text-rose-300">⚠ Vi phạm bài đăng [${this.escapeHtml(item.projectFlagged.category)}]: ${this.escapeHtml(item.projectFlagged.reason)}</div>`
+                        : ''
+                    }
+                    ${item.flaggedReviews
+                      .map(
+                        (fr) =>
+                          `<div class="text-[11px] text-amber-300">⚠ Đánh giá vi phạm của "${this.escapeHtml(fr.review.reviewerName)}": ${this.escapeHtml(fr.check.reason)}</div>`,
+                      )
+                      .join('')}
+                  </div>
+                  <button
+                    type="button"
+                    data-purge-flagged-project-id="${item.project.id}"
+                    class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    🗑 Xóa vi phạm
+                  </button>
+                </div>
+              `,
+                )
+                .join('')}
+            </div>
+          `
+          }
+        </div>
+
+        <!-- 4. Live Filter Test Sandbox for Host -->
+        <div class="p-4 rounded-xl bg-[#0B0F19] border border-white/15 space-y-2.5">
+          <div class="text-xs font-bold text-white uppercase tracking-wide">
+            4. 🧪 Kiểm tra thử Bộ lọc Nội dung Nhạy cảm:
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input
+              id="mod-test-sample-input"
+              type="text"
+              placeholder="Nhập thử tiêu đề, mô tả hoặc link nhạy cảm để kiểm tra bộ lọc..."
+              class="flex-1 px-3.5 py-2 text-xs bg-[#161F30] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+            />
+            <button
+              id="mod-run-test-btn"
+              type="button"
+              class="px-4 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              Kiểm tra ngay
+            </button>
+          </div>
+          <div id="mod-test-result-banner" class="hidden p-2.5 rounded-lg text-xs"></div>
+        </div>
+
+        <!-- 5. Blocked Submissions Audit Log -->
+        <div class="p-4 rounded-xl bg-[#0B0F19] border border-white/15 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-white uppercase tracking-wide">
+              5. Nhật ký các bài nhạy cảm đã bị chặn (${cfg.blockedLogs.length})
+            </span>
+            ${
+              cfg.blockedLogs.length > 0
+                ? `<button id="mod-clear-logs-btn" type="button" class="text-[11px] text-slate-400 hover:text-white underline cursor-pointer">Xóa nhật ký</button>`
+                : ''
+            }
+          </div>
+          ${
+            cfg.blockedLogs.length === 0
+              ? `<div class="text-xs text-slate-500">Chưa có nhật ký bài bị chặn nào gần đây.</div>`
+              : `
+            <div class="space-y-1.5 max-h-40 overflow-y-auto nv-modal-scroll pr-1">
+              ${cfg.blockedLogs
+                .slice(0, 15)
+                .map(
+                  (log) => `
+                <div class="p-2.5 rounded-lg bg-[#161F30] border border-rose-500/25 text-xs flex flex-col gap-0.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-rose-300">[Đã chặn ${log.targetType === 'project' ? 'Dự án' : 'Đánh giá'}] ${this.escapeHtml(log.summary)}</span>
+                    <span class="text-[10px] text-slate-400 font-mono-tabular">${this.escapeHtml(log.category)}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-300">${this.escapeHtml(log.reason)}</div>
+                </div>
+              `,
+                )
+                .join('')}
+            </div>
+          `
+          }
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('close-moderation-modal-btn')
+      ?.addEventListener('click', () => this.closeHostModerationModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeHostModerationModal();
+    };
+
+    const bindCheckbox = (
+      id: string,
+      key:
+        | 'enabled'
+        | 'hideFlaggedFromPublic'
+        | 'blockAdultNsfw'
+        | 'blockGamblingScam'
+        | 'blockProfanityViolence'
+        | 'blockSuspiciousUrls',
+    ) => {
+      const el = document.getElementById(id) as HTMLInputElement | null;
+      el?.addEventListener('change', () => {
+        this.moderationConfig[key] = el.checked;
+        void this.persistModerationConfig();
+        this.renderHostModerationModalContent();
+        this.showToast('✓ Đã cập nhật cấu hình bộ lọc nội dung nhạy cảm.');
+      });
+    };
+
+    bindCheckbox('mod-toggle-enabled', 'enabled');
+    bindCheckbox('mod-toggle-hide-public', 'hideFlaggedFromPublic');
+    bindCheckbox('mod-toggle-adult', 'blockAdultNsfw');
+    bindCheckbox('mod-toggle-gambling', 'blockGamblingScam');
+    bindCheckbox('mod-toggle-profanity', 'blockProfanityViolence');
+    bindCheckbox('mod-toggle-urls', 'blockSuspiciousUrls');
+
+    const addWordForm = document.getElementById(
+      'host-add-banned-word-form',
+    ) as HTMLFormElement | null;
+    const newWordInput = document.getElementById(
+      'host-new-banned-word-input',
+    ) as HTMLInputElement | null;
+
+    addWordForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const raw = newWordInput?.value.trim() || '';
+      if (!raw) return;
+      const parts = raw
+        .split(',')
+        .map((w) => w.trim().toLowerCase())
+        .filter(Boolean);
+      let added = 0;
+      for (const word of parts) {
+        if (!this.moderationConfig.customBannedWords.includes(word)) {
+          this.moderationConfig.customBannedWords.push(word);
+          added += 1;
+        }
+      }
+      if (added > 0) {
+        void this.persistModerationConfig();
+        this.renderHostModerationModalContent();
+        this.showToast(`🚫 Đã thêm ${added} từ khóa vào danh sách cấm!`);
+      }
+    });
+
+    modal
+      .querySelectorAll<HTMLButtonElement>('button[data-remove-banned-word-idx]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.removeBannedWordIdx);
+          if (
+            idx >= 0 &&
+            idx < this.moderationConfig.customBannedWords.length
+          ) {
+            const removed = this.moderationConfig.customBannedWords[idx];
+            this.moderationConfig.customBannedWords.splice(idx, 1);
+            void this.persistModerationConfig();
+            this.renderHostModerationModalContent();
+            this.showToast(`Đã gỡ từ khóa "${removed}" khỏi danh sách cấm.`);
+          }
+        });
+      });
+
+    // Purge single flagged project or its flagged reviews
+    modal
+      .querySelectorAll<HTMLButtonElement>(
+        'button[data-purge-flagged-project-id]',
+      )
+      .forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const projId = Number(btn.dataset.purgeFlaggedProjectId);
+          const item = flaggedItems.find((f) => f.project.id === projId);
+          if (!item) return;
+          await this.purgeFlaggedProjectItem(item);
+          this.renderHostModerationModalContent();
+        });
+      });
+
+    document
+      .getElementById('host-purge-all-flagged-btn')
+      ?.addEventListener('click', async () => {
+        for (const item of flaggedItems) {
+          await this.purgeFlaggedProjectItem(item);
+        }
+        this.renderHostModerationModalContent();
+        this.showToast(
+          `🗑 Đã xóa sạch toàn bộ ${flaggedItems.length} mục chứa nội dung nhạy cảm!`,
+        );
+      });
+
+    // Live test sandbox
+    const testInput = document.getElementById(
+      'mod-test-sample-input',
+    ) as HTMLInputElement | null;
+    const testBtn = document.getElementById('mod-run-test-btn');
+    const testBanner = document.getElementById('mod-test-result-banner');
+
+    const runSampleTest = () => {
+      const sample = testInput?.value.trim() || '';
+      if (!testBanner) return;
+      if (!sample) {
+        testBanner.className =
+          'p-2.5 rounded-lg text-xs bg-slate-800 text-slate-300';
+        testBanner.textContent = 'Vui lòng nhập nội dung hoặc đường dẫn cần kiểm tra.';
+        testBanner.classList.remove('hidden');
+        return;
+      }
+      const res = checkProjectSubmissionModeration(
+        {
+          title: sample,
+          author: sample,
+          webappUrl: sample,
+          description: sample,
+        },
+        this.moderationConfig,
+      );
+      testBanner.classList.remove('hidden');
+      if (res.blocked) {
+        testBanner.className =
+          'p-2.5 rounded-lg text-xs bg-rose-950/90 border border-rose-500/50 text-rose-200 font-semibold';
+        testBanner.textContent = `🚫 BỊ CHẶN TỰ ĐỘNG [${res.category}]: Phát hiện từ khóa cấm "${res.matchedTerm}". Hệ thống sẽ cấm tải lên bài này!`;
+      } else {
+        testBanner.className =
+          'p-2.5 rounded-lg text-xs bg-emerald-950/80 border border-emerald-500/40 text-emerald-200 font-semibold';
+        testBanner.textContent =
+          '✓ NỘI DUNG HỢP LỆ: Không phát hiện từ khóa nhạy cảm, cho phép đăng tải.';
+      }
+    };
+
+    testBtn?.addEventListener('click', runSampleTest);
+    testInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runSampleTest();
+      }
+    });
+
+    document
+      .getElementById('mod-clear-logs-btn')
+      ?.addEventListener('click', () => {
+        this.moderationConfig.blockedLogs = [];
+        void this.persistModerationConfig();
+        this.renderHostModerationModalContent();
+      });
+  }
+
+  private async purgeFlaggedProjectItem(item: {
+    project: ShowcaseProject;
+    projectFlagged: ModerationCheckResult;
+    flaggedReviews: Array<{
+      review: ProjectReview;
+      check: ModerationCheckResult;
+    }>;
+  }) {
+    if (item.projectFlagged.blocked) {
+      // Delete the entire offending project
+      const targetId = item.project.id;
+      try {
+        const token = await this.getActiveBearerToken();
+        if (token) {
+          await fetch(`/api/projects/${targetId}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        }
+      } catch {
+        // Ignore offline error
+      }
+      await deleteProjectFromFirestore(targetId);
+      this.projects = this.projects.filter((p) => p.id !== targetId);
+      this.saveLocalFallback(this.projects);
+      this.refreshAllProjectViews();
+      this.showToast(
+        `🗑 Đã xóa dự án nhạy cảm "${item.project.title}" khỏi hệ thống.`,
+      );
+    } else if (item.flaggedReviews.length > 0) {
+      // Remove only the offending reviews from the project
+      for (const fr of item.flaggedReviews) {
+        await this.handleHostDeleteReview(
+          item.project,
+          fr.review.id,
+          fr.review.reviewerName,
+        );
+      }
+    }
   }
 
   private escapeHtml(str: string): string {
