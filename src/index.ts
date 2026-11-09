@@ -15,6 +15,11 @@ import {
   onAuthStateChanged,
   signInWithPopup,
   signOut,
+  testFirestoreConnection,
+  fetchProjectsFromFirestore,
+  saveProjectToFirestore,
+  deleteProjectFromFirestore,
+  subscribeToFirestoreProjects,
   type User,
 } from './lib/firebase.ts';
 import type {
@@ -137,7 +142,17 @@ class JetBotShowcaseApp {
     this.renderShell();
     this.mountHeroSimulator();
     this.setupAuthListener();
+    void testFirestoreConnection();
     await this.loadProjects();
+
+    // Real-time cloud sync across all visitors & tabs (works on Vercel out of the box)
+    subscribeToFirestoreProjects((cloudProjects) => {
+      if (cloudProjects.length > 0) {
+        this.projects = cloudProjects;
+        this.saveLocalFallback(this.projects);
+        this.refreshAllProjectViews();
+      }
+    });
 
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -520,13 +535,23 @@ class JetBotShowcaseApp {
   }
 
   private async loadProjects() {
+    // 1. Try Cloud Firestore first (works on Vercel & all deployed domains with zero env vars)
+    const firestoreList = await fetchProjectsFromFirestore();
+    if (firestoreList && firestoreList.length > 0) {
+      this.projects = firestoreList;
+      this.saveLocalFallback(this.projects);
+      this.refreshAllProjectViews();
+      return;
+    }
+
+    // 2. Try backend /api/projects (PostgreSQL / Supabase / Cloud SQL)
     try {
       const response = await fetch('/api/projects');
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
       const data = (await response.json()) as { projects?: ShowcaseProject[] };
-      if (Array.isArray(data.projects)) {
+      if (Array.isArray(data.projects) && data.projects.length > 0) {
         this.projects = data.projects.map((p, idx) => ({
           ...p,
           reviews:
@@ -535,11 +560,23 @@ class JetBotShowcaseApp {
               : FALLBACK_SHOWCASE_PROJECTS[idx]?.reviews || [],
         }));
         this.saveLocalFallback(this.projects);
-      } else {
-        this.projects = this.loadLocalFallback();
+        // Seed Cloud Firestore in background so Vercel deployments share the same live data
+        for (const proj of this.projects) {
+          void saveProjectToFirestore(proj);
+        }
+        this.refreshAllProjectViews();
+        return;
       }
     } catch {
-      this.projects = this.loadLocalFallback();
+      // Backend API unreachable or unconfigured on static host
+    }
+
+    // 3. Seed Cloud Firestore with initial projects if Firestore collection was empty
+    this.projects = this.loadLocalFallback();
+    if (firestoreList && firestoreList.length === 0) {
+      for (const proj of this.projects) {
+        void saveProjectToFirestore(proj);
+      }
     }
     this.refreshAllProjectViews();
   }
@@ -1245,10 +1282,7 @@ class JetBotShowcaseApp {
     container.innerHTML = ranked
       .map(({ project, stats }, idx) => {
         const rank = idx + 1;
-        const thumbSrc =
-          project.thumbnailUrl && project.thumbnailUrl.trim()
-            ? project.thumbnailUrl.trim()
-            : DEFAULT_JETBOT_THUMBNAIL;
+        const thumbSrc = this.resolveProjectThumbnail(project.thumbnailUrl);
 
         const rankBadgeStyle =
           rank === 1
@@ -1434,10 +1468,7 @@ class JetBotShowcaseApp {
 
     container.innerHTML = filtered
       .map((project) => {
-        const thumbSrc =
-          project.thumbnailUrl && project.thumbnailUrl.trim()
-            ? project.thumbnailUrl.trim()
-            : DEFAULT_JETBOT_THUMBNAIL;
+        const thumbSrc = this.resolveProjectThumbnail(project.thumbnailUrl);
 
         const featureTextList = (project.features || [])
           .map((key) => FEATURE_META[key]?.shortTag || key)
@@ -1687,9 +1718,10 @@ class JetBotShowcaseApp {
         return;
       }
     } catch {
-      // Proceed with local state removal if network unreachable
+      // Proceed with cloud Firestore & local state removal if /api is unreachable
     }
 
+    await deleteProjectFromFirestore(target.id);
     this.projects = this.projects.filter((p) => p.id !== target.id);
     this.saveLocalFallback(this.projects);
     this.closeDeleteConfirmModal();
@@ -1973,6 +2005,7 @@ class JetBotShowcaseApp {
       this.isSubmittingRating = false;
     }
 
+    await saveProjectToFirestore(project);
     this.saveLocalFallback(this.projects);
     this.refreshAllProjectViews();
     this.renderRatingModalContent();
@@ -2332,16 +2365,49 @@ class JetBotShowcaseApp {
             </div>
 
             <div class="space-y-1.5">
-              <label for="input-thumbnail-url" class="block text-xs font-semibold text-slate-200">
-                URL ảnh chụp màn hình 3D (Không bắt buộc)
-              </label>
+              <div class="flex items-center justify-between gap-2">
+                <label for="input-thumbnail-url" class="block text-xs font-semibold text-slate-200">
+                  Ảnh chụp màn hình 3D (Dán URL hoặc tải từ máy)
+                </label>
+                <label
+                  for="input-thumbnail-file"
+                  class="px-2.5 py-0.5 rounded bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/50 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  📁 Tải ảnh từ máy
+                </label>
+                <input
+                  id="input-thumbnail-file"
+                  type="file"
+                  accept="image/*"
+                  class="hidden"
+                />
+              </div>
               <input
                 id="input-thumbnail-url"
                 name="thumbnailUrl"
-                type="url"
-                placeholder="Để trống để dùng ảnh JetBot mặc định"
+                type="text"
+                placeholder="Dán link ảnh (https://, Google Drive, data:image/...) hoặc bấm Tải ảnh"
                 class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
               />
+              <div id="thumbnail-preview-wrap" class="hidden pt-1 flex items-center gap-3">
+                <img
+                  id="thumbnail-live-preview"
+                  src="${DEFAULT_JETBOT_THUMBNAIL}"
+                  alt="Xem trước ảnh dự án"
+                  referrerpolicy="no-referrer"
+                  class="w-20 h-14 object-cover rounded-lg border border-[#76B900]/50 bg-[#0B0F19] shrink-0"
+                />
+                <div class="text-[11px] text-slate-300 space-y-0.5 min-w-0 flex-1">
+                  <div id="thumbnail-preview-status" class="font-semibold text-[#90E000] truncate">Đã nhận diện ảnh hợp lệ</div>
+                  <button
+                    id="clear-thumbnail-btn"
+                    type="button"
+                    class="text-rose-400 hover:text-rose-300 underline cursor-pointer"
+                  >
+                    Xóa ảnh (dùng ảnh mặc định)
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2418,6 +2484,64 @@ class JetBotShowcaseApp {
       if (e.target === modal) this.closeSubmitModal();
     };
 
+    const thumbInput = document.getElementById(
+      'input-thumbnail-url',
+    ) as HTMLInputElement | null;
+    const thumbFileInput = document.getElementById(
+      'input-thumbnail-file',
+    ) as HTMLInputElement | null;
+    const previewWrap = document.getElementById('thumbnail-preview-wrap');
+    const previewImg = document.getElementById(
+      'thumbnail-live-preview',
+    ) as HTMLImageElement | null;
+    const previewStatus = document.getElementById('thumbnail-preview-status');
+    const clearThumbBtn = document.getElementById('clear-thumbnail-btn');
+
+    const updateThumbPreview = (rawVal: string) => {
+      if (!previewWrap || !previewImg || !previewStatus) return;
+      const normalized = this.normalizeImageUrl(rawVal);
+      if (!normalized) {
+        previewWrap.classList.add('hidden');
+        return;
+      }
+      previewWrap.classList.remove('hidden');
+      previewStatus.textContent = 'Đang kiểm tra ảnh...';
+      previewStatus.className = 'font-semibold text-amber-300 truncate';
+      previewImg.onload = () => {
+        previewStatus.textContent = '✓ Ảnh hiển thị tốt';
+        previewStatus.className = 'font-semibold text-[#90E000] truncate';
+      };
+      previewImg.onerror = () => {
+        previewStatus.textContent =
+          '⚠ Link không phải file ảnh trực tiếp (sẽ tự động dùng ảnh dự phòng nếu lỗi)';
+        previewStatus.className = 'font-semibold text-amber-400 truncate';
+        previewImg.src = DEFAULT_JETBOT_THUMBNAIL;
+      };
+      previewImg.src = normalized;
+    };
+
+    thumbInput?.addEventListener('input', () => {
+      updateThumbPreview(thumbInput.value);
+    });
+
+    thumbFileInput?.addEventListener('change', async () => {
+      const file = thumbFileInput.files?.[0];
+      if (!file || !thumbInput) return;
+      try {
+        const compressedDataUrl = await this.compressImageFileToDataUrl(file);
+        thumbInput.value = compressedDataUrl;
+        updateThumbPreview(compressedDataUrl);
+      } catch {
+        this.showToast('Không thể đọc file ảnh đã chọn.');
+      }
+    });
+
+    clearThumbBtn?.addEventListener('click', () => {
+      if (thumbInput) thumbInput.value = '';
+      if (thumbFileInput) thumbFileInput.value = '';
+      previewWrap?.classList.add('hidden');
+    });
+
     const form = document.getElementById(
       'project-submit-form',
     ) as HTMLFormElement | null;
@@ -2438,14 +2562,104 @@ class JetBotShowcaseApp {
     document.body.style.overflow = '';
   }
 
+  private normalizeImageUrl(rawUrl: string | null | undefined): string {
+    if (!rawUrl) return '';
+    let url = String(rawUrl).trim();
+    if (!url) return '';
+
+    // Support base64 data URLs (e.g. from Google Images or local file upload)
+    if (/^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(url)) {
+      return url;
+    }
+
+    // Rewrite legacy /public/assets/... or /src/assets/images/... paths so production builds on Vercel work
+    if (url.startsWith('/public/')) {
+      return url.replace(/^\/public\//, '/');
+    }
+    if (url.startsWith('/src/assets/images/')) {
+      return DEFAULT_JETBOT_THUMBNAIL;
+    }
+    if (url.startsWith('/')) {
+      return url;
+    }
+
+    // Auto-prepend https:// if user pasted a domain without protocol
+    if (!/^https?:\/\//i.test(url)) {
+      url = `https://${url}`;
+    }
+
+    // Convert Google Drive share links into direct image URLs
+    const gdriveFileMatch = url.match(
+      /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i,
+    );
+    if (gdriveFileMatch?.[1]) {
+      return `https://lh3.googleusercontent.com/d/${gdriveFileMatch[1]}=w1200`;
+    }
+    const gdriveOpenMatch = url.match(
+      /drive\.google\.com\/(?:open|uc)\?.*?id=([a-zA-Z0-9_-]+)/i,
+    );
+    if (gdriveOpenMatch?.[1]) {
+      return `https://lh3.googleusercontent.com/d/${gdriveOpenMatch[1]}=w1200`;
+    }
+
+    // Convert GitHub blob image links into raw.githubusercontent.com direct links
+    const githubBlobMatch = url.match(
+      /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/i,
+    );
+    if (githubBlobMatch) {
+      return `https://raw.githubusercontent.com/${githubBlobMatch[1]}/${githubBlobMatch[2]}/${githubBlobMatch[3]}`;
+    }
+
+    return url;
+  }
+
+  private resolveProjectThumbnail(thumbnailUrl: string | null | undefined): string {
+    const normalized = this.normalizeImageUrl(thumbnailUrl);
+    return normalized || DEFAULT_JETBOT_THUMBNAIL;
+  }
+
+  private compressImageFileToDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('File read error'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Image decode error'));
+        img.onload = () => {
+          const maxW = 900;
+          const maxH = 600;
+          let { width, height } = img;
+          if (width > maxW || height > maxH) {
+            const ratio = Math.min(maxW / width, maxH / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(String(reader.result));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   private async handleProjectSubmit(form: HTMLFormElement) {
     if (this.isSubmitting) return;
 
     const formData = new FormData(form);
     const title = String(formData.get('title') || '').trim();
     const author = String(formData.get('author') || '').trim();
-    const webappUrl = String(formData.get('webappUrl') || '').trim();
-    const thumbnailUrl = String(formData.get('thumbnailUrl') || '').trim();
+    let webappUrl = String(formData.get('webappUrl') || '').trim();
+    const rawThumbnailUrl = String(formData.get('thumbnailUrl') || '').trim();
+    const thumbnailUrl = this.normalizeImageUrl(rawThumbnailUrl);
     const description = String(formData.get('description') || '').trim();
     const features = formData
       .getAll('features')
@@ -2466,18 +2680,8 @@ class JetBotShowcaseApp {
       return;
     }
 
-    if (!/^https?:\/\/.+/i.test(webappUrl)) {
-      showError(
-        'URL của Webapp không hợp lệ. Vui lòng nhập đường dẫn bắt đầu bằng http:// hoặc https://',
-      );
-      return;
-    }
-
-    if (thumbnailUrl && !/^https?:\/\/.+/i.test(thumbnailUrl)) {
-      showError(
-        'URL ảnh chụp màn hình phải bắt đầu bằng http:// hoặc https:// (hoặc để trống để dùng ảnh mặc định).',
-      );
-      return;
+    if (!/^https?:\/\//i.test(webappUrl)) {
+      webappUrl = `https://${webappUrl}`;
     }
 
     if (features.length === 0) {
@@ -2520,15 +2724,17 @@ class JetBotShowcaseApp {
 
       if (response.ok) {
         const data = (await response.json()) as { project: ShowcaseProject };
-        this.projects.unshift({
+        const createdProj: ShowcaseProject = {
           ...data.project,
           reviews: data.project.reviews || [],
-        });
+        };
+        this.projects.unshift(createdProj);
+        await saveProjectToFirestore(createdProj);
       } else {
-        throw new Error('Fallback to local persistence');
+        throw new Error('Fallback to cloud Firestore persistence');
       }
     } catch {
-      const fallbackProject: ShowcaseProject = {
+      const cloudProject: ShowcaseProject = {
         id: Date.now(),
         title,
         author,
@@ -2540,7 +2746,8 @@ class JetBotShowcaseApp {
         reviews: [],
         createdAt: new Date().toISOString(),
       };
-      this.projects.unshift(fallbackProject);
+      this.projects.unshift(cloudProject);
+      await saveProjectToFirestore(cloudProject);
     } finally {
       this.isSubmitting = false;
     }

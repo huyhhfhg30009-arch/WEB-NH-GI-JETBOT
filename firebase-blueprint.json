@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "ShowcaseProject": {
+      "title": "ShowcaseProject",
+      "description": "An NVIDIA JetBot 3D showcase project with 1-5 star reviews by reviewer name.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number",
+          "description": "Numeric project identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Project title.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "author": {
+          "type": "string",
+          "description": "Project author or team name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "webappUrl": {
+          "type": "string",
+          "description": "Live URL of the student webapp.",
+          "minLength": 4,
+          "maxLength": 1000
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Optional thumbnail URL or data URI.",
+          "maxLength": 600000
+        },
+        "description": {
+          "type": "string",
+          "description": "Project description.",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "features": {
+          "type": "array",
+          "description": "List of enabled feature keys."
+        },
+        "likes": {
+          "type": "number",
+          "description": "Likes counter."
+        },
+        "reviews": {
+          "type": "array",
+          "description": "List of 1-5 star reviews by reviewer name."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "author",
+        "webappUrl",
+        "description",
+        "features",
+        "likes",
+        "reviews",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/showcase_projects/{projectId}": {
+      "schema": "ShowcaseProject",
+      "description": "Stores NVIDIA JetBot 3D showcase projects and their 1-5 star reviews."
+    }
+  }
+}

@@ -5,7 +5,7 @@ import type {
 } from './types.ts';
 
 export const DEFAULT_JETBOT_THUMBNAIL =
-  '/public/assets/aistudio/61Y98glw9hL_f41da22d.jpg';
+  '/assets/aistudio/61Y98glw9hL_f41da22d.jpg';
 
 export const FEATURE_META: Record<
   FeatureKey,
@@ -48,7 +48,7 @@ export const FALLBACK_SHOWCASE_PROJECTS: ShowcaseProject[] = [
     title: 'JetBot ROS SLAM & RPLIDAR A1 Autonomous Navigator',
     author: 'Nhóm AI Robotics Bách Khoa (Team Alpha)',
     webappUrl: 'https://jetbot.org/master/examples/road_following.html',
-    thumbnailUrl: '/src/assets/images/jetbot_autonomous_nav_1794195197920.jpg',
+    thumbnailUrl: '/assets/aistudio/61Y98glw9hL_f41da22d.jpg',
     description:
       'Mô hình 3D Waveshare JetBot ROS tích hợp cảm biến quét laser 360° RPLIDAR A1, camera góc rộng IMX219 trên giá đỡ chữ A xanh lá và cặp bánh mâm xanh dương 10 chấu. Hỗ trợ mô phỏng tia quét SLAM và điều khiển vi sai trực tiếp.',
     features: ['model_3d', 'control_sim', 'assembly_guide', 'component_specs'],
@@ -88,7 +88,8 @@ export const FALLBACK_SHOWCASE_PROJECTS: ShowcaseProject[] = [
     title: 'JetBot CAD Exploded Assembly & BOM Studio',
     author: 'CLB Kỹ thuật Robot & Tự động hóa (STEM Lab)',
     webappUrl: 'https://jetbot.org/master/bill_of_materials.html',
-    thumbnailUrl: '/src/assets/images/jetbot_cad_exploded_1794195199470.jpg',
+    thumbnailUrl:
+      '/assets/aistudio/1793236899666_8889642223918690408_g3460653462225003312_d81b4cf262b03bcfbb460f7f3c478c22_5d89ca18.jpg',
     description:
       'Trình xem phân rã (Exploded View) toàn bộ kết cấu cơ khí nhiều tầng của JetBot: Mâm nhôm tròn xanh lá, 2 bánh đa hướng xoay 360° dưới gầm, bo mở rộng Waveshare, Jetson Nano kèm quạt 40mm và tháp RPLIDAR A1.',
     features: ['model_3d', 'assembly_guide', 'component_specs'],
@@ -119,7 +120,8 @@ export const FALLBACK_SHOWCASE_PROJECTS: ShowcaseProject[] = [
     title: 'JetBot Teleop & Differential Kinematics Lab',
     author: 'Nguyễn Minh Quân & Trần Hoàng Nam (Lớp 12A1)',
     webappUrl: 'https://jetbot.org/master/examples/teleoperation.html',
-    thumbnailUrl: '/src/assets/images/jetbot_kinematics_lab_1794195201354.jpg',
+    thumbnailUrl:
+      '/assets/aistudio/1793236899845_8889642223918690408_g3460653462225003312_88e6207bc4ef2cb56e8c7a46b816381e_67e497ae.jpg',
     description:
       'Phòng thí nghiệm giả lập động học vi sai hai bánh (Differential Drive Kinematics) cho NVIDIA JetBot. Hỗ trợ điều khiển trực tiếp bằng bàn phím WASD, đo vận tốc góc từng bánh xe và kiểm tra quỹ đạo tránh vật cản.',
     features: ['model_3d', 'control_sim', 'component_specs'],

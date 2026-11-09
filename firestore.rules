@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'title', 'author', 'webappUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'author', 'webappUrl', 'thumbnailUrl', 'description', 'features', 'likes', 'reviews', 'createdAt'])
+        && data.id is number
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 200
+        && data.webappUrl is string && data.webappUrl.size() >= 4 && data.webappUrl.size() <= 1000
+        && (!('thumbnailUrl' in data) || data.thumbnailUrl == null || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 600000))
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 3000
+        && data.features is list && data.features.size() >= 1 && data.features.size() <= 10
+        && data.likes is number && data.likes >= 0
+        && data.reviews is list && data.reviews.size() <= 500
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    match /test/{docId} {
+      allow read: if isValidId(docId);
+    }
+
+    match /showcase_projects/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if true;
+      allow create: if isValidId(projectId) && isValidProject(incoming());
+      allow update: if isValidId(projectId) && isValidProject(incoming());
+      allow delete: if isValidId(projectId);
+    }
+  }
+}
