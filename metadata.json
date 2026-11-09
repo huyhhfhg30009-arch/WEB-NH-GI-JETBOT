@@ -1,0 +1,8 @@
+{
+  "name": "NVIDIA JetBot 3D Showcase Hub",
+  "description": "Cổng trưng bày các dự án mô hình NVIDIA JetBot 3D, hướng dẫn lắp đặt, thông số linh kiện và giả lập điều khiển trực tiếp trên trình duyệt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,2234 @@
+import {
+  DEFAULT_JETBOT_THUMBNAIL,
+  FALLBACK_SHOWCASE_PROJECTS,
+  FEATURE_META,
+  JETBOT_COMPONENT_SPECS,
+} from './constants.ts';
+import {
+  JetBotSimulator3D,
+  type CameraPreset,
+  type ChassisFinish,
+} from './jetbot3d.ts';
+import {
+  auth,
+  googleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from './lib/firebase.ts';
+import type {
+  FeatureKey,
+  FilterKey,
+  JetBotTelemetry,
+  ProjectReview,
+  ShowcaseProject,
+} from './types.ts';
+
+const LOCAL_STORAGE_KEY = 'nvidia_jetbot_showcase_projects_v2';
+const HOST_EMAIL = 'huyhhfhg30009@gmail.com';
+
+const STAR_LABELS: Record<number, string> = {
+  1: '1 sao · Cần cải thiện thêm',
+  2: '2 sao · Đạt mức cơ bản',
+  3: '3 sao · Khá tốt, đúng yêu cầu',
+  4: '4 sao · Rất tốt, mô hình chi tiết',
+  5: '5 sao · Xuất sắc, đồ họa & tính năng ấn tượng',
+};
+
+class JetBotShowcaseApp {
+  private root: HTMLElement;
+  private projects: ShowcaseProject[] = [];
+  private searchQuery = '';
+  private activeFilter: FilterKey = 'all';
+  private currentUser: User | null = null;
+  private idToken: string | null = null;
+
+  // Host delete modal state (strictly requires authenticated HOST_EMAIL)
+  private deleteTargetProject: ShowcaseProject | null = null;
+  private isDeleting = false;
+
+  private isHostAuthenticated(): boolean {
+    return Boolean(
+      this.currentUser &&
+        this.currentUser.email?.toLowerCase() === HOST_EMAIL.toLowerCase(),
+    );
+  }
+
+  // Hero 3D Simulator instance
+  private heroSimulator: JetBotSimulator3D | null = null;
+  private heroDockCollapsed = false;
+  private heroExplodeRatio = 0;
+  private heroCameraPreset: CameraPreset = 'orbit';
+  private heroFinish: ChassisFinish = 'nvidia';
+  private heroLidarAttached = true;
+
+  // Full-Screen 3D Simulator Modal state
+  private previewProject: ShowcaseProject | null = null;
+  private modalSimulator: JetBotSimulator3D | null = null;
+  private modalDockCollapsed = false;
+  private modalExplodeRatio = 0;
+  private modalCameraPreset: CameraPreset = 'orbit';
+  private modalLidarAttached = true;
+
+  // 1-5 Star Rating Modal state
+  private ratingProject: ShowcaseProject | null = null;
+  private selectedStars = 5;
+  private isSubmittingRating = false;
+
+  // Submission Modal state
+  private isSubmitModalOpen = false;
+  private isSubmitting = false;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.init();
+  }
+
+  private async init() {
+    this.renderShell();
+    this.mountHeroSimulator();
+    this.setupAuthListener();
+    await this.loadProjects();
+
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'h' || e.key === 'H') {
+        if (this.previewProject) {
+          this.toggleModalDock();
+        } else {
+          this.toggleHeroDock();
+        }
+      } else if (e.key === 'Escape') {
+        if (this.deleteTargetProject) {
+          this.closeDeleteConfirmModal();
+        } else if (this.ratingProject) {
+          this.closeRatingModal();
+        } else if (this.previewProject) {
+          this.closePreviewModal();
+        } else if (this.isSubmitModalOpen) {
+          this.closeSubmitModal();
+        }
+      }
+    });
+  }
+
+  private setupAuthListener() {
+    onAuthStateChanged(auth, async (user) => {
+      this.currentUser = user;
+      if (user) {
+        try {
+          this.idToken = await user.getIdToken();
+          await fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer ${this.idToken}` },
+          });
+        } catch (err) {
+          console.warn('Could not sync user session:', err);
+        }
+      } else {
+        this.idToken = null;
+      }
+      this.updateAuthBar();
+      this.updateHeaderHostControls();
+      this.refreshAllProjectViews();
+    });
+  }
+
+  private async handleGoogleSignIn() {
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      if (cred.user.email?.toLowerCase() === HOST_EMAIL.toLowerCase()) {
+        this.showToast(
+          'Đã đăng nhập tài khoản Host thành công. Đã mở quyền xóa dự án!',
+        );
+      } else {
+        this.showToast('Đã đăng nhập thành công bằng tài khoản Google.');
+      }
+    } catch (error) {
+      console.error('Google Sign-In error:', error);
+      this.showToast(
+        'Không thể mở cửa sổ đăng nhập Google. Vui lòng thử lại.',
+      );
+    }
+  }
+
+  private async handleSignOut() {
+    try {
+      await signOut(auth);
+      this.showToast('Đã đăng xuất tài khoản.');
+    } catch (error) {
+      console.error('Sign-out error:', error);
+    }
+  }
+
+  private loadLocalFallback(): ShowcaseProject[] {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ShowcaseProject[];
+        if (Array.isArray(parsed)) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    localStorage.setItem(
+      LOCAL_STORAGE_KEY,
+      JSON.stringify(FALLBACK_SHOWCASE_PROJECTS),
+    );
+    return [...FALLBACK_SHOWCASE_PROJECTS];
+  }
+
+  private saveLocalFallback(list: ShowcaseProject[]) {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private async loadProjects() {
+    try {
+      const response = await fetch('/api/projects');
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = (await response.json()) as { projects?: ShowcaseProject[] };
+      if (Array.isArray(data.projects)) {
+        this.projects = data.projects.map((p, idx) => ({
+          ...p,
+          reviews:
+            Array.isArray(p.reviews) && p.reviews.length > 0
+              ? p.reviews
+              : FALLBACK_SHOWCASE_PROJECTS[idx]?.reviews || [],
+        }));
+        this.saveLocalFallback(this.projects);
+      } else {
+        this.projects = this.loadLocalFallback();
+      }
+    } catch {
+      this.projects = this.loadLocalFallback();
+    }
+    this.refreshAllProjectViews();
+  }
+
+  private refreshAllProjectViews() {
+    this.updateStats();
+    this.renderLeaderboard();
+    this.renderProjectsGrid();
+  }
+
+  private getProjectRatingStats(project: ShowcaseProject): {
+    avgStars: number;
+    reviewCount: number;
+    totalStars: number;
+  } {
+    const reviews = Array.isArray(project.reviews) ? project.reviews : [];
+    const reviewCount = reviews.length;
+    if (reviewCount === 0) {
+      return { avgStars: 0, reviewCount: 0, totalStars: 0 };
+    }
+    const totalStars = reviews.reduce(
+      (sum, r) => sum + Math.max(1, Math.min(5, Number(r.stars) || 5)),
+      0,
+    );
+    const avgStars = Number((totalStars / reviewCount).toFixed(2));
+    return { avgStars, reviewCount, totalStars };
+  }
+
+  private renderStarString(avgStars: number): string {
+    const rounded = Math.round(avgStars);
+    let out = '';
+    for (let i = 1; i <= 5; i++) {
+      out += i <= rounded ? '★' : '☆';
+    }
+    return out;
+  }
+
+  private getFilteredProjects(): ShowcaseProject[] {
+    const query = this.searchQuery.trim().toLowerCase();
+    return this.projects.filter((project) => {
+      const matchesFilter =
+        this.activeFilter === 'all' ||
+        (Array.isArray(project.features) &&
+          project.features.includes(this.activeFilter));
+
+      if (!matchesFilter) return false;
+      if (!query) return true;
+
+      const titleMatch = project.title.toLowerCase().includes(query);
+      const authorMatch = project.author.toLowerCase().includes(query);
+      const descMatch = project.description.toLowerCase().includes(query);
+      return titleMatch || authorMatch || descMatch;
+    });
+  }
+
+  private renderShell() {
+    this.root.innerHTML = `
+      <div class="min-h-screen flex flex-col bg-[#0B0F19] text-slate-100">
+        <!-- Strictly 3-Zone Top Navigation Bar -->
+        <header class="sticky top-0 z-30 flex items-center justify-between gap-6 px-6 lg:px-12 py-4 bg-[#0B0F19]/95 border-b border-white/10">
+          <a href="#" class="text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0">
+            NVIDIA JetBot 3D Hub
+          </a>
+
+          <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
+            <a href="#hero-stage" class="hover:text-[#76B900] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">Mô hình 3D & Giả lập</a>
+            <a href="#leaderboard-section" class="hover:text-[#76B900] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">Bảng xếp hạng ★</a>
+            <a href="#showcase-grid" class="hover:text-[#76B900] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0">Danh sách dự án</a>
+          </nav>
+
+          <div class="flex items-center gap-2.5 shrink-0">
+            <div id="header-host-auth-slot"></div>
+            <button
+              id="top-submit-btn"
+              type="button"
+              class="px-4 py-2 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              + Đăng tải Webapp của bạn
+            </button>
+          </div>
+        </header>
+
+        <!-- Main Container -->
+        <main class="flex-1 max-w-[1360px] w-full mx-auto px-6 lg:px-12 pt-8 pb-20 space-y-16">
+          <!-- Hero Section with Split 2-Column Interactive 3D Stage -->
+          <section id="hero-stage" class="space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+              <!-- Left Column: Proposition & Actions -->
+              <div class="lg:col-span-5 nv-surface rounded-2xl p-7 lg:p-9 flex flex-col justify-between gap-6">
+                <div class="space-y-4">
+                  <div class="text-xs font-medium text-[#76B900] tracking-wide">
+                    Cổng trưng bày dự án Robotics & Mô hình 3D học thuật
+                  </div>
+                  <h1 class="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-white leading-[1.15]">
+                    NVIDIA JetBot 3D Showcase Hub
+                  </h1>
+                  <p class="text-sm sm:text-base text-slate-300 leading-relaxed">
+                    Nơi quy tụ các mô hình robot tự hành <strong class="text-white font-semibold">NVIDIA JetBot 3D</strong> chân thực từ các nhóm học sinh: cho phép cộng đồng trải nghiệm trực tiếp trên tab mới, chấm điểm <strong class="text-[#76B900]">1 đến 5 sao theo tên</strong> và vinh danh trên bảng xếp hạng.
+                  </p>
+                </div>
+
+                <div class="space-y-4 pt-2 border-t border-white/10">
+                  <div class="flex flex-wrap items-center gap-3">
+                    <button
+                      id="hero-submit-btn"
+                      type="button"
+                      class="px-5 py-2.5 text-sm font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      + Đăng tải Webapp của bạn
+                    </button>
+                    <button
+                      id="hero-fullscreen-sim-btn"
+                      type="button"
+                      class="px-4 py-2.5 text-sm font-medium text-slate-200 bg-white/5 hover:bg-white/10 border border-white/15 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Mở buồng lái 3D toàn màn hình
+                    </button>
+                  </div>
+
+                  <!-- User Authentication Bar -->
+                  <div id="auth-status-bar" class="pt-2 flex items-center justify-between gap-3 text-xs text-slate-400"></div>
+                </div>
+              </div>
+
+              <!-- Right Column: Interactive Three.js 3D NVIDIA JetBot Viewport -->
+              <div class="lg:col-span-7 bg-[#243046] border border-slate-400/35 shadow-xl rounded-2xl overflow-hidden relative min-h-[440px] lg:min-h-[500px] flex flex-col">
+                <!-- Minimal Top-Left Viewport Spec Overlay -->
+                <div class="absolute top-4 left-4 z-10 pointer-events-none flex items-center gap-2 text-xs text-slate-100 bg-slate-800/95 px-3.5 py-1.5 rounded-lg border border-slate-400/40 shadow-md">
+                  <span class="font-semibold text-white">Waveshare JetBot ROS + RPLIDAR A1</span>
+                  <span aria-hidden="true" class="text-slate-400">·</span>
+                  <span id="hero-telemetry-readout" class="font-mono-tabular text-[#90E000] font-semibold">0.00 m/s · 0 RPM</span>
+                </div>
+
+                <!-- Selected Part Callout (Top-Right) -->
+                <div
+                  id="hero-selected-part-banner"
+                  class="absolute top-4 right-4 z-10 pointer-events-none text-xs font-medium text-[#90E000] bg-slate-800/95 px-3.5 py-1.5 rounded-lg border border-[#76B900]/60 shadow-md"
+                >
+                  Nhấp vào linh kiện 3D hoặc dùng phím WASD để lái thử
+                </div>
+
+                <!-- Isolated WebGL Mount Container -->
+                <div id="hero-webgl-container" class="w-full h-full flex-1 min-h-[440px] cursor-grab active:cursor-grabbing"></div>
+
+                <!-- Unified Collapsible Bottom Control Dock (Zero backdrop-filter over WebGL) -->
+                <div
+                  id="hero-control-dock-wrapper"
+                  class="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[94%] max-w-[680px] transition-transform duration-200"
+                >
+                  <div class="flex justify-center mb-1">
+                    <button
+                      id="hero-dock-toggle-btn"
+                      type="button"
+                      class="px-3.5 py-1 text-[11px] font-semibold text-slate-100 bg-slate-800/95 hover:bg-slate-700 hover:text-white border border-slate-400/40 rounded-t-md cursor-pointer whitespace-nowrap shadow"
+                    >
+                      ▾ Thu gọn bảng điều khiển (H)
+                    </button>
+                  </div>
+                  <div
+                    id="hero-control-dock-body"
+                    class="bg-slate-800/95 border border-slate-400/40 shadow-xl rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <!-- Exploded View Slider -->
+                    <div class="flex items-center gap-2.5 min-w-[180px] flex-1">
+                      <label for="hero-explode-slider" class="text-white font-semibold whitespace-nowrap">
+                        Phân rã 3D:
+                      </label>
+                      <input
+                        id="hero-explode-slider"
+                        type="range"
+                        min="0"
+                        max="100"
+                        value="0"
+                        class="nv-slider w-full"
+                      />
+                      <span id="hero-explode-value" class="font-mono-tabular font-bold text-[#90E000] w-9 text-right">0%</span>
+                    </div>
+
+                    <!-- Camera Presets -->
+                    <div class="flex items-center gap-1 bg-slate-900/90 p-1 rounded-lg border border-slate-400/35">
+                      <button type="button" data-hero-cam="orbit" class="px-2.5 py-1 rounded text-xs font-semibold bg-[#76B900] text-slate-950 whitespace-nowrap cursor-pointer">Xoay 360°</button>
+                      <button type="button" data-hero-cam="front" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Camera CSI</button>
+                      <button type="button" data-hero-cam="top" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Tháp LiDAR</button>
+                      <button type="button" data-hero-cam="follow" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Lái WASD</button>
+                    </div>
+
+                    <!-- RPLIDAR A1 Turret Toggle + Chassis Finish Swatches -->
+                    <div class="flex flex-wrap items-center gap-1.5 w-full justify-between pt-2.5 border-t border-slate-400/30">
+                      <div class="flex items-center gap-1.5">
+                        <button
+                          id="hero-toggle-lidar-btn"
+                          type="button"
+                          class="px-3 py-1 rounded text-xs font-semibold bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/70 whitespace-nowrap cursor-pointer"
+                        >
+                          Tháp RPLIDAR: Bật
+                        </button>
+                      </div>
+
+                      <div class="flex items-center gap-1.5">
+                        <button type="button" data-hero-finish="nvidia" title="Nhôm Xanh Lá Anodized (Chuẩn thực tế)" class="w-5 h-5 rounded-full bg-[#38a169] border-2 border-[#90E000] cursor-pointer"></button>
+                        <button type="button" data-hero-finish="obsidian" title="Đen Không Gian" class="w-5 h-5 rounded-full bg-slate-800 border border-slate-300/60 cursor-pointer"></button>
+                        <button type="button" data-hero-finish="titanium" title="Xám Titan" class="w-5 h-5 rounded-full bg-slate-300 border border-white/60 cursor-pointer"></button>
+                        <button id="hero-reset-pose-btn" type="button" class="ml-1 px-2.5 py-1 text-slate-100 font-medium hover:text-white bg-slate-700/90 hover:bg-slate-600 rounded border border-slate-400/40 whitespace-nowrap cursor-pointer">Đặt lại</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Full-Width 4-Column Quick Statistics Strip Below Hero Split -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div class="nv-surface rounded-xl p-5">
+                <div class="text-xs text-slate-400">Tổng số dự án đã nộp</div>
+                <div id="stat-total-projects" class="mt-1 text-2xl sm:text-3xl font-bold text-white font-mono-tabular">0</div>
+                <div class="mt-1 text-xs text-slate-400">Đồng bộ trực tiếp trên cổng trưng bày</div>
+              </div>
+              <div class="nv-surface rounded-xl p-5">
+                <div class="text-xs text-slate-400">Dự án có giả lập điều khiển</div>
+                <div id="stat-sim-projects" class="mt-1 text-2xl sm:text-3xl font-bold text-[#76B900] font-mono-tabular">0</div>
+                <div class="mt-1 text-xs text-slate-400">Hỗ trợ lái thử & kiểm tra động học</div>
+              </div>
+              <div class="nv-surface rounded-xl p-5">
+                <div class="text-xs text-slate-400">Điểm đánh giá trung bình</div>
+                <div id="stat-avg-rating" class="mt-1 text-2xl sm:text-3xl font-bold text-amber-400 font-mono-tabular">5.0 ★</div>
+                <div class="mt-1 text-xs text-slate-400">Thang điểm 1 đến 5 sao cộng đồng</div>
+              </div>
+              <div class="nv-surface rounded-xl p-5">
+                <div class="text-xs text-slate-400">Tổng lượt chấm sao theo tên</div>
+                <div id="stat-total-reviews" class="mt-1 text-2xl sm:text-3xl font-bold text-white font-mono-tabular">0</div>
+                <div class="mt-1 text-xs text-slate-400">Đánh giá minh bạch từ người xem</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Highest-Rated Projects Leaderboard Section -->
+          <section id="leaderboard-section" class="space-y-6 pt-4 border-t border-white/10">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <div class="text-xs font-semibold text-[#76B900] tracking-wide uppercase">
+                  Bảng Vàng Cộng Đồng
+                </div>
+                <h2 class="mt-1 text-2xl sm:text-3xl font-bold text-white">
+                  Bảng xếp hạng các dự án được đánh giá cao nhất
+                </h2>
+                <p class="mt-1 text-sm text-slate-400">
+                  Xếp hạng tự động theo điểm trung bình (1–5 sao) và tổng số lượt đánh giá từ các thành viên.
+                </p>
+              </div>
+              <div class="text-xs text-slate-400 font-mono-tabular">
+                Cập nhật theo thời gian thực khi có người chấm sao mới
+              </div>
+            </div>
+
+            <div id="leaderboard-container" class="space-y-3.5"></div>
+          </section>
+
+          <!-- Filter & Search Section + Project Showcase Grid -->
+          <section id="showcase-grid" class="space-y-6 pt-4 border-t border-white/10">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/10 pb-5">
+              <div>
+                <h2 class="text-2xl sm:text-3xl font-bold text-white">
+                  Danh sách các dự án NVIDIA JetBot 3D đã nộp
+                </h2>
+                <p class="mt-1 text-sm text-slate-400">
+                  Nhấn <strong class="text-white">Trải nghiệm trực tiếp</strong> để mở webapp qua tab mới, hoặc nhấn <strong class="text-[#76B900]">★ Đánh giá (1–5 sao)</strong> để ghi tên và chấm điểm cho dự án.
+                </p>
+              </div>
+              <div class="text-xs text-slate-400 font-mono-tabular" id="filtered-count-label">
+                Hiển thị 0 dự án
+              </div>
+            </div>
+
+            <!-- Search Input & Segmented Feature Filter Bar -->
+            <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
+              <!-- Search Input -->
+              <div class="relative flex-1 max-w-md">
+                <input
+                  id="project-search-input"
+                  type="search"
+                  placeholder="Tìm kiếm theo tên dự án, tên tác giả hoặc nhóm..."
+                  class="w-full pl-4 pr-9 py-2.5 text-sm bg-[#161F30] text-white placeholder-slate-400 rounded-lg border border-white/10 focus:outline-none focus:border-[#76B900]"
+                />
+              </div>
+
+              <!-- Interactive Segmented Filter Tabs -->
+              <div
+                id="feature-filter-tabs"
+                class="flex items-center gap-1.5 p-1.5 bg-[#161F30] rounded-xl border border-white/10 overflow-x-auto"
+              >
+                <button type="button" data-filter="all" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer bg-[#76B900] text-slate-950">
+                  Tất cả
+                </button>
+                <button type="button" data-filter="model_3d" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer text-slate-300 hover:text-white">
+                  Đồ họa 3D chân thực
+                </button>
+                <button type="button" data-filter="control_sim" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer text-slate-300 hover:text-white">
+                  Giả lập điều khiển
+                </button>
+                <button type="button" data-filter="assembly_guide" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer text-slate-300 hover:text-white">
+                  Hướng dẫn lắp ráp
+                </button>
+                <button type="button" data-filter="component_specs" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer text-slate-300 hover:text-white">
+                  Chi tiết linh kiện
+                </button>
+              </div>
+            </div>
+
+            <!-- Project Cards Grid -->
+            <div id="projects-grid-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+          </section>
+        </main>
+
+        <!-- Quiet Footer -->
+        <footer class="border-t border-white/10 py-8 px-6 lg:px-12 text-xs text-slate-400">
+          <div class="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div>
+              <span class="font-semibold text-slate-200">NVIDIA JetBot 3D Showcase Hub</span>
+              <span aria-hidden="true"> · </span>
+              <span>Nền tảng trưng bày & đánh giá dự án STEM Robotics 3D</span>
+            </div>
+            <div class="flex items-center gap-6">
+              <a href="#hero-stage" class="hover:text-white transition-colors">Mô hình 3D</a>
+              <a href="#leaderboard-section" class="hover:text-white transition-colors">Bảng xếp hạng</a>
+              <a href="#showcase-grid" class="hover:text-white transition-colors">Danh sách dự án</a>
+            </div>
+          </div>
+        </footer>
+
+        <!-- Full-Screen 3D Simulator Modal -->
+        <div
+          id="live-preview-modal"
+          class="fixed inset-0 z-50 hidden bg-[#0B0F19] flex-col"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
+        <!-- 1-5 Star Project Rating Modal (By Reviewer Name) -->
+        <div
+          id="rating-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
+        <!-- Host Delete Project Confirmation Modal -->
+        <div
+          id="delete-confirm-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
+        <!-- Validated Submission Modal -->
+        <div
+          id="submission-modal"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        ></div>
+
+        <!-- Toast Feedback Container -->
+        <div
+          id="toast-container"
+          class="fixed bottom-5 right-5 z-50 pointer-events-none flex flex-col gap-2"
+        ></div>
+      </div>
+    `;
+
+    this.bindShellEvents();
+    this.updateAuthBar();
+    this.updateHeaderHostControls();
+  }
+
+  private updateHeaderHostControls() {
+    const slot = document.getElementById('header-host-auth-slot');
+    if (!slot) return;
+
+    if (this.isHostAuthenticated()) {
+      slot.innerHTML = `
+        <span class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/40 whitespace-nowrap">
+          Host: Đã mở quyền xóa
+        </span>
+      `;
+    } else if (this.currentUser) {
+      slot.innerHTML = '';
+    } else {
+      slot.innerHTML = `
+        <button
+          id="header-signin-btn"
+          type="button"
+          class="px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/15 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+        >
+          Đăng nhập Host
+        </button>
+      `;
+      document
+        .getElementById('header-signin-btn')
+        ?.addEventListener('click', () => this.handleGoogleSignIn());
+    }
+  }
+
+  private bindShellEvents() {
+    document
+      .getElementById('top-submit-btn')
+      ?.addEventListener('click', () => this.openSubmitModal());
+    document
+      .getElementById('hero-submit-btn')
+      ?.addEventListener('click', () => this.openSubmitModal());
+    document
+      .getElementById('hero-fullscreen-sim-btn')
+      ?.addEventListener('click', () => {
+        const defaultProj =
+          this.projects[0] || FALLBACK_SHOWCASE_PROJECTS[0];
+        this.openPreviewModal(defaultProj);
+      });
+
+    // Search input
+    const searchInput = document.getElementById(
+      'project-search-input',
+    ) as HTMLInputElement | null;
+    searchInput?.addEventListener('input', () => {
+      this.searchQuery = searchInput.value;
+      this.renderProjectsGrid();
+    });
+
+    // Filter tabs
+    const filterContainer = document.getElementById('feature-filter-tabs');
+    filterContainer?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest(
+        'button[data-filter]',
+      ) as HTMLButtonElement | null;
+      if (!btn) return;
+      const filter = btn.dataset.filter as FilterKey;
+      this.setFilter(filter);
+    });
+
+    // Hero 3D controls
+    const explodeSlider = document.getElementById(
+      'hero-explode-slider',
+    ) as HTMLInputElement | null;
+    const explodeValue = document.getElementById('hero-explode-value');
+    explodeSlider?.addEventListener('input', () => {
+      const val = Number(explodeSlider.value);
+      this.heroExplodeRatio = val / 100;
+      if (explodeValue) explodeValue.textContent = `${val}%`;
+      this.heroSimulator?.setExplodeRatio(this.heroExplodeRatio);
+    });
+
+    document
+      .getElementById('hero-dock-toggle-btn')
+      ?.addEventListener('click', () => this.toggleHeroDock());
+
+    document
+      .getElementById('hero-reset-pose-btn')
+      ?.addEventListener('click', () => {
+        this.heroExplodeRatio = 0;
+        if (explodeSlider) explodeSlider.value = '0';
+        if (explodeValue) explodeValue.textContent = '0%';
+        this.heroSimulator?.resetPose();
+        this.updateHeroCamButtons('orbit');
+      });
+
+    document
+      .querySelectorAll<HTMLButtonElement>('button[data-hero-cam]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = btn.dataset.heroCam as CameraPreset;
+          this.heroCameraPreset = preset;
+          this.heroSimulator?.setCameraPreset(preset);
+          this.updateHeroCamButtons(preset);
+        });
+      });
+
+    const lidarToggleBtn = document.getElementById('hero-toggle-lidar-btn');
+
+    lidarToggleBtn?.addEventListener('click', () => {
+      this.heroLidarAttached = !this.heroLidarAttached;
+      this.heroSimulator?.setLidarAttached(this.heroLidarAttached);
+      lidarToggleBtn.textContent = this.heroLidarAttached
+        ? 'Tháp RPLIDAR: Bật'
+        : 'Tháp RPLIDAR: Đã tháo';
+      lidarToggleBtn.className = this.heroLidarAttached
+        ? 'px-3 py-1 rounded text-xs font-semibold bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/70 whitespace-nowrap cursor-pointer'
+        : 'px-3 py-1 rounded text-xs font-medium bg-slate-700/80 text-slate-200 border border-slate-400/40 whitespace-nowrap cursor-pointer';
+    });
+
+    document
+      .querySelectorAll<HTMLButtonElement>('button[data-hero-finish]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const finish = btn.dataset.heroFinish as ChassisFinish;
+          this.heroFinish = finish;
+          this.heroSimulator?.setChassisFinish(finish);
+          document
+            .querySelectorAll<HTMLButtonElement>('button[data-hero-finish]')
+            .forEach((b) => {
+              const active = b.dataset.heroFinish === finish;
+              b.className = `w-5 h-5 rounded-full cursor-pointer ${
+                b.dataset.heroFinish === 'obsidian'
+                  ? 'bg-slate-800'
+                  : b.dataset.heroFinish === 'nvidia'
+                    ? 'bg-[#38a169]'
+                    : 'bg-slate-300'
+              } ${active ? 'border-2 border-[#90E000]' : 'border border-slate-300/60'}`;
+            });
+        });
+      });
+  }
+
+  private updateHeroCamButtons(activePreset: CameraPreset) {
+    document
+      .querySelectorAll<HTMLButtonElement>('button[data-hero-cam]')
+      .forEach((btn) => {
+        const isCurrent = btn.dataset.heroCam === activePreset;
+        btn.className = isCurrent
+          ? 'px-2.5 py-1 rounded text-xs font-semibold bg-[#76B900] text-slate-950 whitespace-nowrap cursor-pointer'
+          : 'px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer';
+      });
+  }
+
+  private toggleHeroDock() {
+    this.heroDockCollapsed = !this.heroDockCollapsed;
+    const body = document.getElementById('hero-control-dock-body');
+    const btn = document.getElementById('hero-dock-toggle-btn');
+    if (body && btn) {
+      if (this.heroDockCollapsed) {
+        body.classList.add('hidden');
+        btn.textContent = '▴ Mở bảng điều khiển 3D (H)';
+      } else {
+        body.classList.remove('hidden');
+        btn.textContent = '▾ Thu gọn bảng điều khiển (H)';
+      }
+    }
+  }
+
+  private mountHeroSimulator() {
+    const container = document.getElementById('hero-webgl-container');
+    if (!container) return;
+
+    this.heroSimulator?.dispose();
+    this.heroSimulator = new JetBotSimulator3D(container, {
+      initialExplode: 0,
+      autoTurntable: true,
+      onTelemetryUpdate: (telemetry: JetBotTelemetry) => {
+        const el = document.getElementById('hero-telemetry-readout');
+        if (el) {
+          const avgRpm = Math.round(
+            (Math.abs(telemetry.leftRpm) + Math.abs(telemetry.rightRpm)) / 2,
+          );
+          el.textContent = `${telemetry.linearVelocity.toFixed(2)} m/s · ${avgRpm} RPM`;
+        }
+      },
+      onPartSelect: (partKey: string | null) => {
+        const banner = document.getElementById('hero-selected-part-banner');
+        if (banner) {
+          const matched = JETBOT_COMPONENT_SPECS.find(
+            (s) => s.partKey === partKey,
+          );
+          banner.textContent = matched
+            ? `Đang chọn: ${matched.name}`
+            : 'Nhấp vào linh kiện 3D hoặc dùng phím WASD để lái thử';
+        }
+      },
+    });
+  }
+
+  private updateAuthBar() {
+    const container = document.getElementById('auth-status-bar');
+    if (!container) return;
+
+    if (this.currentUser) {
+      const name =
+        this.currentUser.displayName ||
+        this.currentUser.email ||
+        'Thành viên Robotics';
+      const isHost = this.isHostAuthenticated();
+      container.innerHTML = `
+        <div class="flex items-center gap-2 text-slate-300">
+          <span>${isHost ? 'Tài khoản Host quản trị:' : 'Tài khoản đã đăng nhập:'} <strong class="${isHost ? 'text-[#76B900]' : 'text-white'}">${this.escapeHtml(name)}</strong></span>
+        </div>
+        <button
+          id="sign-out-btn"
+          type="button"
+          class="text-xs text-slate-400 hover:text-white underline underline-offset-4 cursor-pointer whitespace-nowrap"
+        >
+          Đăng xuất
+        </button>
+      `;
+      document
+        .getElementById('sign-out-btn')
+        ?.addEventListener('click', () => this.handleSignOut());
+    } else {
+      container.innerHTML = `
+        <span>Khách có thể dùng mọi tính năng · Chỉ tài khoản Host mới có quyền xóa dự án</span>
+        <button
+          id="google-signin-btn"
+          type="button"
+          class="px-3 py-1 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          Đăng nhập Google
+        </button>
+      `;
+      document
+        .getElementById('google-signin-btn')
+        ?.addEventListener('click', () => this.handleGoogleSignIn());
+    }
+  }
+
+  private setFilter(filter: FilterKey) {
+    this.activeFilter = filter;
+    const buttons = document.querySelectorAll<HTMLButtonElement>(
+      '#feature-filter-tabs button[data-filter]',
+    );
+    buttons.forEach((btn) => {
+      const isSelected = btn.dataset.filter === filter;
+      btn.className = isSelected
+        ? 'px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer bg-[#76B900] text-slate-950'
+        : 'px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer text-slate-300 hover:text-white';
+    });
+    this.renderProjectsGrid();
+  }
+
+  private updateStats() {
+    const total = this.projects.length;
+    const simCount = this.projects.filter(
+      (p) => Array.isArray(p.features) && p.features.includes('control_sim'),
+    ).length;
+
+    let allStarsSum = 0;
+    let totalReviewsCount = 0;
+    for (const proj of this.projects) {
+      const stats = this.getProjectRatingStats(proj);
+      allStarsSum += stats.totalStars;
+      totalReviewsCount += stats.reviewCount;
+    }
+    const overallAvg =
+      totalReviewsCount > 0
+        ? (allStarsSum / totalReviewsCount).toFixed(1)
+        : '5.0';
+
+    const elTotal = document.getElementById('stat-total-projects');
+    const elSim = document.getElementById('stat-sim-projects');
+    const elAvgRating = document.getElementById('stat-avg-rating');
+    const elTotalReviews = document.getElementById('stat-total-reviews');
+
+    if (elTotal) elTotal.textContent = String(total);
+    if (elSim) elSim.textContent = String(simCount);
+    if (elAvgRating) elAvgRating.textContent = `${overallAvg} ★`;
+    if (elTotalReviews) elTotalReviews.textContent = String(totalReviewsCount);
+  }
+
+  // =========================================================================
+  // HIGHEST-RATED PROJECTS LEADERBOARD
+  // =========================================================================
+  private renderLeaderboard() {
+    const container = document.getElementById('leaderboard-container');
+    if (!container) return;
+
+    const ranked = [...this.projects]
+      .map((project) => ({
+        project,
+        stats: this.getProjectRatingStats(project),
+      }))
+      .sort((a, b) => {
+        if (b.stats.avgStars !== a.stats.avgStars) {
+          return b.stats.avgStars - a.stats.avgStars;
+        }
+        if (b.stats.reviewCount !== a.stats.reviewCount) {
+          return b.stats.reviewCount - a.stats.reviewCount;
+        }
+        return (Number(b.project.likes) || 0) - (Number(a.project.likes) || 0);
+      });
+
+    if (ranked.length === 0) {
+      container.innerHTML = `
+        <div class="nv-surface rounded-xl p-8 text-center text-sm text-slate-400">
+          Chưa có dự án nào trong bảng xếp hạng.
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = ranked
+      .map(({ project, stats }, idx) => {
+        const rank = idx + 1;
+        const thumbSrc =
+          project.thumbnailUrl && project.thumbnailUrl.trim()
+            ? project.thumbnailUrl.trim()
+            : DEFAULT_JETBOT_THUMBNAIL;
+
+        const rankBadgeStyle =
+          rank === 1
+            ? 'bg-amber-400 text-slate-950 font-extrabold ring-2 ring-amber-300/60'
+            : rank === 2
+              ? 'bg-slate-200 text-slate-950 font-bold'
+              : rank === 3
+                ? 'bg-amber-700 text-white font-bold'
+                : 'bg-[#0B0F19] text-slate-300 border border-white/15 font-semibold';
+
+        const rowHighlight =
+          rank === 1
+            ? 'border-[#76B900]/60 bg-gradient-to-r from-[#161F30] via-[#161F30] to-[#76B900]/10'
+            : '';
+
+        const recentReviewers = (project.reviews || [])
+          .slice(0, 3)
+          .map((r) => `${r.reviewerName} (${r.stars}★)`)
+          .join(' · ');
+
+        return `
+          <div class="nv-surface rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 ${rowHighlight}">
+            <div class="flex items-center gap-4 min-w-0 flex-1">
+              <!-- Rank Number -->
+              <div class="w-10 h-10 rounded-xl flex items-center justify-center text-sm font-mono-tabular shrink-0 ${rankBadgeStyle}">
+                #${rank}
+              </div>
+
+              <!-- Thumbnail -->
+              <img
+                src="${this.escapeHtml(thumbSrc)}"
+                alt="${this.escapeHtml(project.title)}"
+                referrerpolicy="no-referrer"
+                loading="lazy"
+                class="w-16 h-12 sm:w-20 sm:h-14 rounded-lg object-cover border border-white/10 shrink-0 bg-[#0B0F19]"
+                onerror="this.onerror=null;this.src='${DEFAULT_JETBOT_THUMBNAIL}';"
+              />
+
+              <!-- Title, Author & Reviewer Names -->
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-base sm:text-lg font-bold text-white truncate">
+                    ${this.escapeHtml(project.title)}
+                  </h3>
+                  ${
+                    rank === 1
+                      ? '<span class="text-[11px] font-semibold text-[#76B900]">★ Dẫn đầu bảng xếp hạng</span>'
+                      : ''
+                  }
+                </div>
+                <div class="text-xs text-slate-300 truncate">
+                  Tác giả / Nhóm: <span class="text-white font-medium">${this.escapeHtml(project.author)}</span>
+                </div>
+                <div class="text-xs text-slate-400 truncate">
+                  ${
+                    recentReviewers
+                      ? `Người đánh giá gần đây: ${this.escapeHtml(recentReviewers)}`
+                      : 'Chưa có lượt chấm sao — Hãy là người đầu tiên đánh giá!'
+                  }
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Star Score Summary & Direct Actions -->
+            <div class="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-4 w-full lg:w-auto pt-3 lg:pt-0 border-t lg:border-t-0 border-white/10 shrink-0">
+              <div class="text-left lg:text-right">
+                <div class="flex items-center lg:justify-end gap-1.5">
+                  <span class="text-amber-400 text-sm tracking-tight">${this.renderStarString(stats.avgStars || 5)}</span>
+                  <span class="text-lg font-bold text-white font-mono-tabular">
+                    ${stats.reviewCount > 0 ? stats.avgStars.toFixed(1) : 'Mới'}
+                  </span>
+                  <span class="text-xs text-slate-400 font-mono-tabular">/ 5.0</span>
+                </div>
+                <div class="text-xs text-slate-400 font-mono-tabular">
+                  ${stats.reviewCount} người đã đánh giá
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0">
+                <a
+                  href="${this.escapeHtml(project.webappUrl)}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="px-3.5 py-2 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Trải nghiệm trực tiếp ↗
+                </a>
+                <button
+                  type="button"
+                  data-rate-id="${project.id}"
+                  class="px-3.5 py-2 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  ★ Đánh giá (1–5 sao)
+                </button>
+                ${
+                  this.isHostAuthenticated()
+                    ? `
+                  <button
+                    type="button"
+                    data-delete-id="${project.id}"
+                    title="Quyền Host: Xóa dự án này"
+                    class="px-3 py-2 text-xs font-semibold text-rose-300 bg-rose-500/15 hover:bg-rose-600 hover:text-white border border-rose-500/40 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Xóa
+                  </button>
+                `
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-rate-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.rateId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openRatingModal(proj);
+          }
+        });
+      });
+
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-delete-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.deleteId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openDeleteConfirmModal(proj);
+          }
+        });
+      });
+  }
+
+  private renderProjectsGrid() {
+    const container = document.getElementById('projects-grid-container');
+    const countLabel = document.getElementById('filtered-count-label');
+    if (!container) return;
+
+    const filtered = this.getFilteredProjects();
+    if (countLabel) {
+      countLabel.textContent = `Hiển thị ${filtered.length} / ${this.projects.length} dự án`;
+    }
+
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div class="col-span-full nv-surface rounded-2xl p-12 text-center space-y-4">
+          <div class="text-lg font-semibold text-white">
+            Không tìm thấy dự án NVIDIA JetBot 3D phù hợp
+          </div>
+          <p class="text-sm text-slate-400 max-w-md mx-auto">
+            Thử thay đổi từ khóa tìm kiếm, đặt lại bộ lọc hoặc đăng tải dự án mới lên cổng trưng bày.
+          </p>
+          <div>
+            <button
+              id="reset-filters-btn"
+              type="button"
+              class="px-4 py-2 text-xs font-semibold text-slate-950 bg-[#76B900] rounded-lg hover:bg-[#86d100] transition-colors cursor-pointer"
+            >
+              Đặt lại bộ lọc
+            </button>
+          </div>
+        </div>
+      `;
+      document
+        .getElementById('reset-filters-btn')
+        ?.addEventListener('click', () => {
+          this.searchQuery = '';
+          const searchInput = document.getElementById(
+            'project-search-input',
+          ) as HTMLInputElement | null;
+          if (searchInput) searchInput.value = '';
+          this.setFilter('all');
+        });
+      return;
+    }
+
+    container.innerHTML = filtered
+      .map((project) => {
+        const thumbSrc =
+          project.thumbnailUrl && project.thumbnailUrl.trim()
+            ? project.thumbnailUrl.trim()
+            : DEFAULT_JETBOT_THUMBNAIL;
+
+        const featureTextList = (project.features || [])
+          .map((key) => FEATURE_META[key]?.shortTag || key)
+          .join(' · ');
+
+        const stats = this.getProjectRatingStats(project);
+        const recentReviews = (project.reviews || []).slice(0, 2);
+
+        return `
+          <article class="nv-surface rounded-2xl overflow-hidden flex flex-col justify-between group">
+            <div>
+              <!-- 4:3 Robotics Thumbnail with Measured Scrim & Resilient Fallback -->
+              <div class="relative aspect-[4/3] w-full bg-[#0B0F19] overflow-hidden border-b border-white/10">
+                <img
+                  src="${this.escapeHtml(thumbSrc)}"
+                  alt="${this.escapeHtml(project.title)}"
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                  class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                  onerror="this.onerror=null;this.src='${DEFAULT_JETBOT_THUMBNAIL}';"
+                />
+                <div class="absolute inset-0 bg-gradient-to-t from-[#0B0F19] via-transparent to-transparent opacity-80 pointer-events-none"></div>
+
+                ${
+                  this.isHostAuthenticated()
+                    ? `
+                  <!-- Host Delete Button on Top-Right of Card -->
+                  <button
+                    type="button"
+                    data-delete-id="${project.id}"
+                    title="Quyền Host: Xóa dự án này"
+                    class="absolute top-3 right-3 z-10 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-950/90 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/50 transition-colors cursor-pointer"
+                  >
+                    Xóa dự án
+                  </button>
+                `
+                    : ''
+                }
+
+                <!-- Star Rating Overlay on Bottom-Left of Thumbnail -->
+                <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 text-xs">
+                  <div class="px-2.5 py-1 rounded-md bg-[#0B0F19]/90 border border-white/15 flex items-center gap-1.5 font-mono-tabular">
+                    <span class="text-amber-400">${this.renderStarString(stats.avgStars || 5)}</span>
+                    <span class="font-bold text-white">${
+                      stats.reviewCount > 0 ? stats.avgStars.toFixed(1) : 'Mới'
+                    }</span>
+                    <span class="text-slate-400">(${stats.reviewCount} đánh giá)</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card Content -->
+              <div class="p-6 space-y-3">
+                <div class="flex items-center justify-between gap-2 text-xs text-slate-400">
+                  <span class="truncate font-medium text-slate-300">Tác giả: ${this.escapeHtml(project.author)}</span>
+                </div>
+
+                <h3 class="text-lg font-bold text-white leading-snug">
+                  ${this.escapeHtml(project.title)}
+                </h3>
+
+                <p class="text-sm text-slate-300 line-clamp-3 leading-relaxed">
+                  ${this.escapeHtml(project.description)}
+                </p>
+
+                <!-- Unboxed Feature Metadata List -->
+                <div class="pt-1 text-xs text-[#76B900] leading-relaxed">
+                  ${this.escapeHtml(featureTextList)}
+                </div>
+
+                <!-- Recent Named Reviewers Preview -->
+                <div class="pt-2 border-t border-white/10 space-y-1 text-xs text-slate-400">
+                  ${
+                    recentReviews.length > 0
+                      ? recentReviews
+                          .map(
+                            (r) => `
+                        <div class="truncate">
+                          <span class="text-amber-400 font-mono-tabular">${'★'.repeat(r.stars)}</span>
+                          <strong class="text-slate-200">${this.escapeHtml(r.reviewerName)}</strong>${
+                            r.comment
+                              ? `: <span>"${this.escapeHtml(r.comment)}"</span>`
+                              : ''
+                          }
+                        </div>
+                      `,
+                          )
+                          .join('')
+                      : '<div class="text-slate-500">Chưa có đánh giá nào — Nhấn nút Đánh giá bên dưới để chấm sao!</div>'
+                  }
+                </div>
+              </div>
+            </div>
+
+            <!-- Action Footer: Primary "Trải nghiệm trực tiếp" (Opens in New Tab) + Secondary "Đánh giá 1-5 sao" -->
+            <div class="px-6 pb-6 pt-3 border-t border-white/5 flex items-center gap-3">
+              <a
+                href="${this.escapeHtml(project.webappUrl)}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex-1 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors text-center whitespace-nowrap cursor-pointer"
+              >
+                Trải nghiệm trực tiếp ↗
+              </a>
+              <button
+                type="button"
+                data-rate-id="${project.id}"
+                class="px-3.5 py-2.5 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                ★ Đánh giá (1–5 sao)
+              </button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    // Attach 1-5 Star Rating Modal handlers
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-rate-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.rateId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openRatingModal(proj);
+          }
+        });
+      });
+
+    // Attach Host Delete Project handlers
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-delete-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.deleteId);
+          const proj = this.projects.find((p) => p.id === id);
+          if (proj) {
+            this.openDeleteConfirmModal(proj);
+          }
+        });
+      });
+  }
+
+  // =========================================================================
+  // HOST DELETE PROJECT CONFIRMATION MODAL
+  // =========================================================================
+  private openDeleteConfirmModal(project: ShowcaseProject) {
+    this.deleteTargetProject = project;
+    this.isDeleting = false;
+
+    const modal = document.getElementById('delete-confirm-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    modal.innerHTML = `
+      <div class="nv-surface w-full max-w-md rounded-2xl p-6 space-y-5 border border-rose-500/40">
+        <div class="space-y-2">
+          <div class="text-xs font-semibold text-rose-400 uppercase tracking-wide">
+            Xác nhận quyền Host
+          </div>
+          <h3 class="text-lg font-bold text-white">
+            Xóa dự án khỏi cổng trưng bày?
+          </h3>
+          <p class="text-sm text-slate-300 leading-relaxed">
+            Bạn có chắc chắn muốn xóa dự án <strong class="text-white">"${this.escapeHtml(project.title)}"</strong> của tác giả <strong class="text-slate-200">${this.escapeHtml(project.author)}</strong> cùng toàn bộ lịch sử đánh giá sao của dự án này không?
+          </p>
+        </div>
+
+        <div class="flex items-center justify-end gap-3 pt-3 border-t border-white/10">
+          <button
+            id="cancel-delete-project-btn"
+            type="button"
+            class="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer"
+          >
+            Hủy (Esc)
+          </button>
+          <button
+            id="confirm-delete-project-btn"
+            type="button"
+            class="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors cursor-pointer"
+          >
+            Xác nhận xóa vĩnh viễn
+          </button>
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('cancel-delete-project-btn')
+      ?.addEventListener('click', () => this.closeDeleteConfirmModal());
+    document
+      .getElementById('confirm-delete-project-btn')
+      ?.addEventListener('click', () => void this.handleConfirmDeleteProject());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeDeleteConfirmModal();
+    };
+  }
+
+  private closeDeleteConfirmModal() {
+    this.deleteTargetProject = null;
+    this.isDeleting = false;
+    const modal = document.getElementById('delete-confirm-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private async handleConfirmDeleteProject() {
+    if (this.isDeleting || !this.deleteTargetProject) return;
+    if (!this.isHostAuthenticated() || !this.currentUser) {
+      this.closeDeleteConfirmModal();
+      this.showToast('Chỉ tài khoản Host đã đăng nhập mới có quyền xóa dự án.');
+      return;
+    }
+
+    this.isDeleting = true;
+
+    const target = this.deleteTargetProject;
+    const confirmBtn = document.getElementById(
+      'confirm-delete-project-btn',
+    ) as HTMLButtonElement | null;
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Đang xóa...';
+    }
+
+    try {
+      const freshToken = await this.currentUser.getIdToken();
+      const response = await fetch(`/api/projects/${target.id}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${freshToken}`,
+        },
+      });
+      if (!response.ok && response.status === 403) {
+        this.closeDeleteConfirmModal();
+        this.showToast('Chỉ tài khoản Host quản trị viên mới có quyền xóa dự án.');
+        return;
+      }
+    } catch {
+      // Proceed with local state removal if network unreachable
+    }
+
+    this.projects = this.projects.filter((p) => p.id !== target.id);
+    this.saveLocalFallback(this.projects);
+    this.closeDeleteConfirmModal();
+    this.refreshAllProjectViews();
+    this.showToast(`Đã xóa dự án "${target.title}" khỏi cổng trưng bày.`);
+  }
+
+  // =========================================================================
+  // 1-5 STAR RATING MODAL BY REVIEWER NAME
+  // =========================================================================
+  private openRatingModal(project: ShowcaseProject) {
+    this.ratingProject = project;
+    this.selectedStars = 5;
+    this.isSubmittingRating = false;
+
+    const modal = document.getElementById('rating-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    this.renderRatingModalContent();
+  }
+
+  private closeRatingModal() {
+    this.ratingProject = null;
+    const modal = document.getElementById('rating-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private renderRatingModalContent() {
+    const modal = document.getElementById('rating-modal');
+    const project = this.ratingProject;
+    if (!modal || !project) return;
+
+    const stats = this.getProjectRatingStats(project);
+    const reviews = Array.isArray(project.reviews) ? project.reviews : [];
+    const defaultReviewerName =
+      this.currentUser?.displayName || this.currentUser?.email || '';
+
+    modal.innerHTML = `
+      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-6 my-8 border border-white/15">
+        <!-- Header -->
+        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+          <div class="space-y-1">
+            <div class="text-xs font-semibold text-[#76B900] uppercase tracking-wide">
+              Đánh giá dự án (1 đến 5 sao)
+            </div>
+            <h2 class="text-xl sm:text-2xl font-bold text-white">
+              ${this.escapeHtml(project.title)}
+            </h2>
+            <p class="text-xs text-slate-400">
+              Tác giả / Nhóm: <strong class="text-slate-200">${this.escapeHtml(project.author)}</strong> ·
+              Điểm hiện tại: <strong class="text-amber-400">${
+                stats.reviewCount > 0 ? `${stats.avgStars.toFixed(1)} / 5.0 ★` : 'Chưa có điểm'
+              }</strong> (${stats.reviewCount} người đánh giá)
+            </p>
+          </div>
+          <button
+            id="close-rating-modal-btn"
+            type="button"
+            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+
+        <!-- Rating Form -->
+        <form id="project-rating-form" class="space-y-4 bg-[#0B0F19] p-5 rounded-xl border border-white/10" novalidate>
+          <div id="rating-form-error" class="hidden p-3 rounded-lg bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200"></div>
+
+          <div class="space-y-1.5">
+            <label for="input-reviewer-name" class="block text-xs font-semibold text-slate-200">
+              Tên của bạn (Mỗi tên sẽ được ghi nhận đánh giá riêng) <span class="text-[#76B900]">*</span>
+            </label>
+            <input
+              id="input-reviewer-name"
+              name="reviewerName"
+              type="text"
+              required
+              value="${this.escapeHtml(defaultReviewerName)}"
+              placeholder="VD: Nguyễn Văn An (Lớp 12A2 / CLB STEM)"
+              class="w-full px-3.5 py-2.5 text-sm bg-[#161F30] text-white placeholder-slate-400 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+            />
+          </div>
+
+          <!-- Interactive 1 to 5 Star Selector -->
+          <div class="space-y-2">
+            <span class="block text-xs font-semibold text-slate-200">
+              Chọn mức điểm từ 1 đến 5 sao <span class="text-[#76B900]">*</span>
+            </span>
+            <div class="flex flex-wrap items-center gap-2" id="star-selector-group">
+              ${[1, 2, 3, 4, 5]
+                .map(
+                  (star) => `
+                  <button
+                    type="button"
+                    data-star-value="${star}"
+                    class="px-3.5 py-2 rounded-lg text-sm font-bold font-mono-tabular transition-colors cursor-pointer border ${
+                      star <= this.selectedStars
+                        ? 'bg-amber-400/20 text-amber-300 border-amber-400'
+                        : 'bg-[#161F30] text-slate-400 border-white/10 hover:text-white'
+                    }"
+                  >
+                    ${star} ★
+                  </button>
+                `,
+                )
+                .join('')}
+              <span id="selected-star-label" class="text-xs text-amber-300 font-medium ml-1">
+                ${STAR_LABELS[this.selectedStars]}
+              </span>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <label for="input-review-comment" class="block text-xs font-semibold text-slate-200">
+              Nhận xét góp ý cho nhóm tác giả (Không bắt buộc)
+            </label>
+            <textarea
+              id="input-review-comment"
+              name="comment"
+              rows="2"
+              placeholder="Chia sẻ cảm nhận của bạn về mô hình 3D, độ mượt hoặc tính năng của dự án..."
+              class="w-full px-3.5 py-2 text-sm bg-[#161F30] text-white placeholder-slate-400 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+            ></textarea>
+          </div>
+
+          <div class="flex items-center justify-end gap-3 pt-2">
+            <button
+              id="submit-rating-btn"
+              type="submit"
+              class="px-5 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors cursor-pointer"
+            >
+              Gửi đánh giá ${this.selectedStars} sao
+            </button>
+          </div>
+        </form>
+
+        <!-- Existing Reviews List by Name -->
+        <div class="space-y-3">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span class="font-semibold text-slate-200 uppercase tracking-wide">
+              Danh sách các thành viên đã đánh giá (${reviews.length})
+            </span>
+          </div>
+
+          <div class="max-h-60 overflow-y-auto space-y-2.5 pr-1">
+            ${
+              reviews.length > 0
+                ? reviews
+                    .map(
+                      (rev) => `
+                    <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 flex flex-col gap-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-sm font-bold text-white">${this.escapeHtml(rev.reviewerName)}</span>
+                        <span class="text-xs font-bold text-amber-400 font-mono-tabular">
+                          ${'★'.repeat(rev.stars)}${'☆'.repeat(Math.max(0, 5 - rev.stars))} (${rev.stars}/5)
+                        </span>
+                      </div>
+                      ${
+                        rev.comment
+                          ? `<p class="text-xs text-slate-300 leading-relaxed">${this.escapeHtml(rev.comment)}</p>`
+                          : ''
+                      }
+                    </div>
+                  `,
+                    )
+                    .join('')
+                : `
+                <div class="p-6 rounded-xl bg-[#0B0F19] border border-white/10 text-center text-xs text-slate-400">
+                  Dự án này chưa có lượt chấm sao nào. Hãy nhập tên của bạn ở trên để mở hàng đánh giá!
+                </div>
+              `
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('close-rating-modal-btn')
+      ?.addEventListener('click', () => this.closeRatingModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeRatingModal();
+    };
+
+    const starBtns = modal.querySelectorAll<HTMLButtonElement>(
+      'button[data-star-value]',
+    );
+    const starLabel = document.getElementById('selected-star-label');
+    const submitBtn = document.getElementById('submit-rating-btn');
+
+    const updateStarUI = (stars: number) => {
+      this.selectedStars = stars;
+      starBtns.forEach((b) => {
+        const val = Number(b.dataset.starValue);
+        b.className = `px-3.5 py-2 rounded-lg text-sm font-bold font-mono-tabular transition-colors cursor-pointer border ${
+          val <= stars
+            ? 'bg-amber-400/20 text-amber-300 border-amber-400'
+            : 'bg-[#161F30] text-slate-400 border-white/10 hover:text-white'
+        }`;
+      });
+      if (starLabel) starLabel.textContent = STAR_LABELS[stars] || `${stars} sao`;
+      if (submitBtn) submitBtn.textContent = `Gửi đánh giá ${stars} sao`;
+    };
+
+    starBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateStarUI(Number(btn.dataset.starValue));
+      });
+    });
+
+    const form = document.getElementById(
+      'project-rating-form',
+    ) as HTMLFormElement | null;
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.handleRatingSubmit(form);
+    });
+  }
+
+  private async handleRatingSubmit(form: HTMLFormElement) {
+    if (this.isSubmittingRating || !this.ratingProject) return;
+
+    const project = this.ratingProject;
+    const formData = new FormData(form);
+    const reviewerName = String(formData.get('reviewerName') || '').trim();
+    const comment = String(formData.get('comment') || '').trim();
+    const stars = this.selectedStars;
+
+    const errorEl = document.getElementById('rating-form-error');
+    if (!reviewerName) {
+      if (errorEl) {
+        errorEl.textContent =
+          'Vui lòng nhập Tên của bạn để hệ thống ghi nhận đánh giá.';
+        errorEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    this.isSubmittingRating = true;
+    const submitBtn = document.getElementById(
+      'submit-rating-btn',
+    ) as HTMLButtonElement | null;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang lưu đánh giá...';
+    }
+
+    try {
+      const response = await fetch(`/api/projects/${project.id}/rate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewerName,
+          stars,
+          comment: comment || null,
+        }),
+      });
+
+      if (response.ok) {
+        const data = (await response.json()) as { reviews?: ProjectReview[] };
+        if (Array.isArray(data.reviews)) {
+          project.reviews = data.reviews;
+        } else {
+          this.applyLocalReviewUpsert(project, reviewerName, stars, comment);
+        }
+      } else {
+        this.applyLocalReviewUpsert(project, reviewerName, stars, comment);
+      }
+    } catch {
+      this.applyLocalReviewUpsert(project, reviewerName, stars, comment);
+    } finally {
+      this.isSubmittingRating = false;
+    }
+
+    this.saveLocalFallback(this.projects);
+    this.refreshAllProjectViews();
+    this.renderRatingModalContent();
+    this.showToast(
+      `Đã ghi nhận đánh giá ${stars}★ của "${reviewerName}" cho dự án "${project.title}"!`,
+    );
+  }
+
+  private applyLocalReviewUpsert(
+    project: ShowcaseProject,
+    reviewerName: string,
+    stars: number,
+    comment: string,
+  ) {
+    if (!Array.isArray(project.reviews)) {
+      project.reviews = [];
+    }
+    const existingIdx = project.reviews.findIndex(
+      (r) => r.reviewerName.trim().toLowerCase() === reviewerName.toLowerCase(),
+    );
+    const entry: ProjectReview = {
+      id: Date.now(),
+      projectId: project.id,
+      reviewerName,
+      stars,
+      comment: comment || null,
+      createdAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) {
+      project.reviews.splice(existingIdx, 1);
+    }
+    project.reviews.unshift(entry);
+  }
+
+  // =========================================================================
+  // FULL-SCREEN 3D SIMULATOR MODAL
+  // =========================================================================
+  private openPreviewModal(project: ShowcaseProject) {
+    this.previewProject = project;
+    this.modalDockCollapsed = false;
+    this.modalExplodeRatio = 0;
+    this.modalCameraPreset = 'orbit';
+
+    const modal = document.getElementById('live-preview-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    this.renderPreviewModalContent();
+  }
+
+  private closePreviewModal() {
+    this.modalSimulator?.dispose();
+    this.modalSimulator = null;
+    this.previewProject = null;
+
+    const modal = document.getElementById('live-preview-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private renderPreviewModalContent() {
+    const modal = document.getElementById('live-preview-modal');
+    const project = this.previewProject;
+    if (!modal || !project) return;
+
+    this.modalSimulator?.dispose();
+    this.modalSimulator = null;
+
+    modal.innerHTML = `
+      <!-- Modal Top Control Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5 bg-slate-800 border-b border-slate-400/35 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="truncate">
+            <div class="text-sm font-bold text-white truncate">Buồng lái 3D Waveshare JetBot ROS + RPLIDAR A1</div>
+            <div class="text-xs text-slate-200 truncate">Sử dụng phím WASD hoặc các nút bên dưới để lái thử và phân rã linh kiện</div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <button
+            id="close-preview-modal-btn"
+            type="button"
+            class="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow"
+          >
+            Đóng (Esc)
+          </button>
+        </div>
+      </div>
+
+      <!-- Modal Main Viewport Body -->
+      <div class="relative flex-1 w-full h-full overflow-hidden bg-[#243046]">
+        <!-- Top-Left Live Telemetry HUD -->
+        <div class="absolute top-4 left-4 z-10 pointer-events-none bg-slate-800/95 border border-slate-400/40 shadow-lg rounded-xl px-4 py-3 space-y-1 text-xs">
+          <div class="font-semibold text-white">Giả lập động học vi sai NVIDIA JetBot</div>
+          <div id="modal-telemetry-line1" class="font-mono-tabular font-semibold text-[#90E000]">
+            Vận tốc dài: 0.00 m/s · Góc hướng: 0°
+          </div>
+          <div id="modal-telemetry-line2" class="font-mono-tabular text-slate-100">
+            Bánh trái: 0 RPM · Bánh phải: 0 RPM · Tọa độ: (0.00, 0.00)
+          </div>
+        </div>
+
+        <!-- Full-Viewport Three.js Canvas Mount -->
+        <div id="modal-webgl-container" class="w-full h-full cursor-grab active:cursor-grabbing"></div>
+
+        <!-- Unified Collapsible Bottom Control Dock -->
+        <div class="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 w-[94%] max-w-[860px]">
+          <div class="flex justify-center mb-1">
+            <button
+              id="modal-dock-toggle-btn"
+              type="button"
+              class="px-3.5 py-1 text-[11px] font-semibold text-slate-100 bg-slate-800/95 hover:bg-slate-700 hover:text-white border border-slate-400/40 rounded-t-md cursor-pointer whitespace-nowrap shadow"
+            >
+              ▾ Thu gọn điều khiển (H)
+            </button>
+          </div>
+          <div
+            id="modal-control-dock-body"
+            class="bg-slate-800/95 border border-slate-400/40 shadow-xl rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-4 text-xs"
+          >
+            <!-- On-Screen Touch/Mouse Drive Pad (WASD) -->
+            <div class="flex items-center gap-1.5">
+              <span class="text-slate-100 font-semibold mr-1 whitespace-nowrap">Lái thử (WASD):</span>
+              <button type="button" data-drive-btn="forward" class="px-3 py-1.5 bg-slate-700 hover:bg-[#76B900] hover:text-slate-950 text-white font-semibold rounded border border-slate-400/40 cursor-pointer">▲ Tiến</button>
+              <button type="button" data-drive-btn="backward" class="px-3 py-1.5 bg-slate-700 hover:bg-[#76B900] hover:text-slate-950 text-white font-semibold rounded border border-slate-400/40 cursor-pointer">▼ Lùi</button>
+              <button type="button" data-drive-btn="left" class="px-3 py-1.5 bg-slate-700 hover:bg-[#76B900] hover:text-slate-950 text-white font-semibold rounded border border-slate-400/40 cursor-pointer">↺ Trái</button>
+              <button type="button" data-drive-btn="right" class="px-3 py-1.5 bg-slate-700 hover:bg-[#76B900] hover:text-slate-950 text-white font-semibold rounded border border-slate-400/40 cursor-pointer">↻ Phải</button>
+            </div>
+
+            <!-- Exploded View Slider -->
+            <div class="flex items-center gap-2.5 min-w-[200px] flex-1">
+              <label for="modal-explode-slider" class="text-white font-semibold whitespace-nowrap">
+                Phân rã linh kiện:
+              </label>
+              <input
+                id="modal-explode-slider"
+                type="range"
+                min="0"
+                max="100"
+                value="0"
+                class="nv-slider w-full"
+              />
+              <span id="modal-explode-value" class="font-mono-tabular font-bold text-[#90E000] w-9 text-right">0%</span>
+            </div>
+
+            <!-- RPLIDAR A1 Toggle -->
+            <div class="flex items-center gap-1.5">
+              <button
+                id="modal-toggle-lidar-btn"
+                type="button"
+                class="px-3 py-1.5 rounded text-xs font-semibold bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/70 whitespace-nowrap cursor-pointer"
+              >
+                Tháp RPLIDAR: Bật
+              </button>
+            </div>
+
+            <!-- Camera Presets -->
+            <div class="flex items-center gap-1 bg-slate-900/90 p-1 rounded-lg border border-slate-400/35">
+              <button type="button" data-modal-cam="orbit" class="px-2.5 py-1 rounded text-xs font-semibold bg-[#76B900] text-slate-950 whitespace-nowrap cursor-pointer">Xoay 360°</button>
+              <button type="button" data-modal-cam="front" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Camera CSI</button>
+              <button type="button" data-modal-cam="top" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Tháp LiDAR</button>
+              <button type="button" data-modal-cam="follow" class="px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer">Bám đuôi</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document
+      .getElementById('close-preview-modal-btn')
+      ?.addEventListener('click', () => this.closePreviewModal());
+
+    const mountEl = document.getElementById('modal-webgl-container');
+    if (mountEl) {
+      this.modalSimulator = new JetBotSimulator3D(mountEl, {
+        initialExplode: 0,
+        autoTurntable: false,
+        onTelemetryUpdate: (t) => {
+          const line1 = document.getElementById('modal-telemetry-line1');
+          const line2 = document.getElementById('modal-telemetry-line2');
+          if (line1) {
+            line1.textContent = `Vận tốc dài: ${t.linearVelocity.toFixed(2)} m/s · Góc hướng: ${t.headingDeg}°`;
+          }
+          if (line2) {
+            line2.textContent = `Bánh trái: ${t.leftRpm} RPM · Bánh phải: ${t.rightRpm} RPM · Tọa độ: (${t.posX.toFixed(2)}, ${t.posZ.toFixed(2)})`;
+          }
+        },
+      });
+    }
+
+    document
+      .getElementById('modal-dock-toggle-btn')
+      ?.addEventListener('click', () => this.toggleModalDock());
+
+    const slider = document.getElementById(
+      'modal-explode-slider',
+    ) as HTMLInputElement | null;
+    const valEl = document.getElementById('modal-explode-value');
+    slider?.addEventListener('input', () => {
+      const val = Number(slider.value);
+      this.modalExplodeRatio = val / 100;
+      if (valEl) valEl.textContent = `${val}%`;
+      this.modalSimulator?.setExplodeRatio(this.modalExplodeRatio);
+    });
+
+    const modalLidarBtn = document.getElementById('modal-toggle-lidar-btn');
+
+    modalLidarBtn?.addEventListener('click', () => {
+      this.modalLidarAttached = !this.modalLidarAttached;
+      this.modalSimulator?.setLidarAttached(this.modalLidarAttached);
+      modalLidarBtn.textContent = this.modalLidarAttached
+        ? 'Tháp RPLIDAR: Bật'
+        : 'Tháp RPLIDAR: Đã tháo';
+      modalLidarBtn.className = this.modalLidarAttached
+        ? 'px-3 py-1.5 rounded text-xs font-semibold bg-[#76B900]/25 text-[#90E000] border border-[#76B900]/70 whitespace-nowrap cursor-pointer'
+        : 'px-3 py-1.5 rounded text-xs font-medium bg-slate-700/80 text-slate-200 border border-slate-400/40 whitespace-nowrap cursor-pointer';
+    });
+
+    document
+      .querySelectorAll<HTMLButtonElement>('button[data-modal-cam]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = btn.dataset.modalCam as CameraPreset;
+          this.modalCameraPreset = preset;
+          this.modalSimulator?.setCameraPreset(preset);
+          document
+            .querySelectorAll<HTMLButtonElement>('button[data-modal-cam]')
+            .forEach((b) => {
+              const active = b.dataset.modalCam === preset;
+              b.className = active
+                ? 'px-2.5 py-1 rounded text-xs font-semibold bg-[#76B900] text-slate-950 whitespace-nowrap cursor-pointer'
+                : 'px-2.5 py-1 rounded text-xs font-medium text-slate-100 hover:bg-slate-700/80 hover:text-white whitespace-nowrap cursor-pointer';
+            });
+        });
+      });
+
+    // Hold-to-drive buttons
+    document
+      .querySelectorAll<HTMLButtonElement>('button[data-drive-btn]')
+      .forEach((btn) => {
+        const dir = btn.dataset.driveBtn as
+          | 'forward'
+          | 'backward'
+          | 'left'
+          | 'right';
+        const startDrive = () => this.modalSimulator?.setDriveInput(dir, true);
+        const stopDrive = () => this.modalSimulator?.setDriveInput(dir, false);
+        btn.addEventListener('pointerdown', startDrive);
+        btn.addEventListener('pointerup', stopDrive);
+        btn.addEventListener('pointerleave', stopDrive);
+      });
+  }
+
+  private toggleModalDock() {
+    this.modalDockCollapsed = !this.modalDockCollapsed;
+    const body = document.getElementById('modal-control-dock-body');
+    const btn = document.getElementById('modal-dock-toggle-btn');
+    if (body && btn) {
+      if (this.modalDockCollapsed) {
+        body.classList.add('hidden');
+        btn.textContent = '▴ Mở điều khiển (H)';
+      } else {
+        body.classList.remove('hidden');
+        btn.textContent = '▾ Thu gọn điều khiển (H)';
+      }
+    }
+  }
+
+  // =========================================================================
+  // VALIDATED SUBMISSION MODAL
+  // =========================================================================
+  private openSubmitModal() {
+    this.isSubmitModalOpen = true;
+    const modal = document.getElementById('submission-modal');
+    if (!modal) return;
+
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
+    const defaultAuthor =
+      this.currentUser?.displayName || this.currentUser?.email || '';
+
+    modal.innerHTML = `
+      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-6 my-8 border border-white/15">
+        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+          <div>
+            <h2 class="text-xl sm:text-2xl font-bold text-white">
+              Đăng tải Webapp NVIDIA JetBot 3D của bạn
+            </h2>
+            <p class="mt-1 text-xs sm:text-sm text-slate-400">
+              Chia sẻ đường dẫn Webapp mô hình 3D hoặc giả lập điều khiển JetBot để mọi người cùng trải nghiệm và chấm sao.
+            </p>
+          </div>
+          <button
+            id="close-submit-modal-btn"
+            type="button"
+            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+
+        <form id="project-submit-form" class="space-y-4" novalidate>
+          <div id="submit-form-error" class="hidden p-3.5 rounded-lg bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200"></div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="space-y-1.5">
+              <label for="input-title" class="block text-xs font-semibold text-slate-200">
+                Tên dự án <span class="text-[#76B900]">*</span>
+              </label>
+              <input
+                id="input-title"
+                name="title"
+                type="text"
+                required
+                placeholder="VD: JetBot 3D SLAM & Autonomous Explorer"
+                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+              />
+            </div>
+
+            <div class="space-y-1.5">
+              <label for="input-author" class="block text-xs font-semibold text-slate-200">
+                Tên tác giả / Nhóm <span class="text-[#76B900]">*</span>
+              </label>
+              <input
+                id="input-author"
+                name="author"
+                type="text"
+                required
+                value="${this.escapeHtml(defaultAuthor)}"
+                placeholder="VD: Nhóm Robotics THPT Chuyên"
+                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+              />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="space-y-1.5">
+              <label for="input-webapp-url" class="block text-xs font-semibold text-slate-200">
+                URL của Webapp (http/https) <span class="text-[#76B900]">*</span>
+              </label>
+              <input
+                id="input-webapp-url"
+                name="webappUrl"
+                type="url"
+                required
+                placeholder="https://your-jetbot-3d-app.vercel.app"
+                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+              />
+            </div>
+
+            <div class="space-y-1.5">
+              <label for="input-thumbnail-url" class="block text-xs font-semibold text-slate-200">
+                URL ảnh chụp màn hình 3D (Không bắt buộc)
+              </label>
+              <input
+                id="input-thumbnail-url"
+                name="thumbnailUrl"
+                type="url"
+                placeholder="Để trống để dùng ảnh JetBot mặc định"
+                class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+              />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <label for="input-description" class="block text-xs font-semibold text-slate-200">
+              Mô tả điểm nổi bật của Webapp <span class="text-[#76B900]">*</span>
+            </label>
+            <textarea
+              id="input-description"
+              name="description"
+              rows="3"
+              required
+              placeholder="Giới thiệu các tính năng chính: độ chi tiết của mô hình 3D, khả năng điều khiển hay tài liệu lắp đặt..."
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900]"
+            ></textarea>
+          </div>
+
+          <div class="space-y-2">
+            <span class="block text-xs font-semibold text-slate-200">
+              Các tính năng tích hợp trong Webapp <span class="text-[#76B900]">*</span>
+            </span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              ${(Object.keys(FEATURE_META) as FeatureKey[])
+                .map((key, idx) => {
+                  const meta = FEATURE_META[key];
+                  return `
+                  <label class="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0F19] border border-white/10 hover:border-[#76B900]/50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="features"
+                      value="${key}"
+                      ${idx < 2 ? 'checked' : ''}
+                      class="mt-0.5 accent-[#76B900]"
+                    />
+                    <div class="text-xs">
+                      <div class="font-semibold text-white">${this.escapeHtml(meta.label)}</div>
+                      <div class="text-slate-400 mt-0.5">${this.escapeHtml(meta.description)}</div>
+                    </div>
+                  </label>
+                `;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div class="pt-3 border-t border-white/10 flex items-center justify-end gap-3">
+            <button
+              id="cancel-submit-btn"
+              type="button"
+              class="px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              id="confirm-submit-btn"
+              type="submit"
+              class="px-5 py-2.5 text-xs font-semibold text-slate-950 bg-[#76B900] hover:bg-[#86d100] rounded-lg transition-colors cursor-pointer"
+            >
+              Đăng tải dự án lên Hub
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    document
+      .getElementById('close-submit-modal-btn')
+      ?.addEventListener('click', () => this.closeSubmitModal());
+    document
+      .getElementById('cancel-submit-btn')
+      ?.addEventListener('click', () => this.closeSubmitModal());
+
+    modal.onclick = (e) => {
+      if (e.target === modal) this.closeSubmitModal();
+    };
+
+    const form = document.getElementById(
+      'project-submit-form',
+    ) as HTMLFormElement | null;
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.handleProjectSubmit(form);
+    });
+  }
+
+  private closeSubmitModal() {
+    this.isSubmitModalOpen = false;
+    const modal = document.getElementById('submission-modal');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      modal.innerHTML = '';
+    }
+    document.body.style.overflow = '';
+  }
+
+  private async handleProjectSubmit(form: HTMLFormElement) {
+    if (this.isSubmitting) return;
+
+    const formData = new FormData(form);
+    const title = String(formData.get('title') || '').trim();
+    const author = String(formData.get('author') || '').trim();
+    const webappUrl = String(formData.get('webappUrl') || '').trim();
+    const thumbnailUrl = String(formData.get('thumbnailUrl') || '').trim();
+    const description = String(formData.get('description') || '').trim();
+    const features = formData
+      .getAll('features')
+      .map((v) => String(v) as FeatureKey);
+
+    const errorEl = document.getElementById('submit-form-error');
+    const showError = (msg: string) => {
+      if (errorEl) {
+        errorEl.textContent = msg;
+        errorEl.classList.remove('hidden');
+      }
+    };
+
+    if (!title || !author || !webappUrl || !description) {
+      showError(
+        'Vui lòng điền đầy đủ các trường bắt buộc: Tên dự án, Tên tác giả/Nhóm, URL Webapp và Mô tả.',
+      );
+      return;
+    }
+
+    if (!/^https?:\/\/.+/i.test(webappUrl)) {
+      showError(
+        'URL của Webapp không hợp lệ. Vui lòng nhập đường dẫn bắt đầu bằng http:// hoặc https://',
+      );
+      return;
+    }
+
+    if (thumbnailUrl && !/^https?:\/\/.+/i.test(thumbnailUrl)) {
+      showError(
+        'URL ảnh chụp màn hình phải bắt đầu bằng http:// hoặc https:// (hoặc để trống để dùng ảnh mặc định).',
+      );
+      return;
+    }
+
+    if (features.length === 0) {
+      showError(
+        'Vui lòng tích chọn ít nhất 1 tính năng có trong Webapp của bạn.',
+      );
+      return;
+    }
+
+    this.isSubmitting = true;
+    const submitBtn = document.getElementById(
+      'confirm-submit-btn',
+    ) as HTMLButtonElement | null;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang lưu dự án...';
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (this.currentUser) {
+        const freshToken = await this.currentUser.getIdToken();
+        headers.Authorization = `Bearer ${freshToken}`;
+      }
+
+      const response = await fetch('/api/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title,
+          author,
+          webappUrl,
+          thumbnailUrl: thumbnailUrl || null,
+          description,
+          features,
+        }),
+      });
+
+      if (response.ok) {
+        const data = (await response.json()) as { project: ShowcaseProject };
+        this.projects.unshift({
+          ...data.project,
+          reviews: data.project.reviews || [],
+        });
+      } else {
+        throw new Error('Fallback to local persistence');
+      }
+    } catch {
+      const fallbackProject: ShowcaseProject = {
+        id: Date.now(),
+        title,
+        author,
+        webappUrl,
+        thumbnailUrl: thumbnailUrl || null,
+        description,
+        features,
+        likes: 1,
+        reviews: [],
+        createdAt: new Date().toISOString(),
+      };
+      this.projects.unshift(fallbackProject);
+    } finally {
+      this.isSubmitting = false;
+    }
+
+    this.saveLocalFallback(this.projects);
+    this.refreshAllProjectViews();
+    this.closeSubmitModal();
+    this.showToast(`Đã đăng tải dự án "${title}" thành công!`);
+  }
+
+  private showToast(message: string) {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className =
+      'px-4 py-3 rounded-xl bg-[#161F30] border border-[#76B900] text-xs font-medium text-white shadow-lg transition-opacity duration-200';
+    toast.textContent = message;
+    container.appendChild(toast);
+
+    window.setTimeout(() => {
+      toast.style.opacity = '0';
+      window.setTimeout(() => toast.remove(), 200);
+    }, 3600);
+  }
+
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const root = document.getElementById('root');
+  if (root) {
+    new JetBotShowcaseApp(root);
+  }
+});

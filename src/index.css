@@ -1,0 +1,77 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --background: #0b0f19;
+    --surface: #161f30;
+    --primary: #76b900;
+    --font-display: 'Outfit', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: #0b0f19;
+    color: #f1f5f9;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+    background-color: #0b0f19;
+    background-image:
+      radial-gradient(circle at 15% 10%, rgba(118, 185, 0, 0.08), transparent 38%),
+      radial-gradient(circle at 85% 22%, rgba(56, 189, 248, 0.05), transparent 36%);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle NVIDIA hardware card surface and hover border glow */
+.nv-surface {
+  background-color: #161f30;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nv-surface:hover {
+  border-color: rgba(118, 185, 0, 0.45);
+}
+
+/* Custom range slider for 3D Exploded View */
+input[type='range'].nv-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.14);
+  height: 6px;
+  border-radius: 999px;
+}
+
+input[type='range'].nv-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #76b900;
+  cursor: pointer;
+  border: 2px solid #0b0f19;
+}
