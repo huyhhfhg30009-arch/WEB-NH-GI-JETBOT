@@ -666,19 +666,20 @@ class JetBotShowcaseApp {
 
               <!-- Right Column: Interactive Three.js 3D NVIDIA JetBot Viewport -->
               <div class="lg:col-span-7 bg-[#243046] border border-slate-400/35 shadow-xl rounded-2xl overflow-hidden relative min-h-[440px] lg:min-h-[500px] flex flex-col">
-                <!-- Minimal Top-Left Viewport Spec Overlay -->
-                <div class="absolute top-4 left-4 z-10 pointer-events-none flex items-center gap-2 text-xs text-slate-100 bg-slate-800/95 px-3.5 py-1.5 rounded-lg border border-slate-400/40 shadow-md">
-                  <span class="font-semibold text-white">Waveshare JetBot ROS + RPLIDAR A1</span>
-                  <span aria-hidden="true" class="text-slate-400">·</span>
-                  <span id="hero-telemetry-readout" class="font-mono-tabular text-[#90E000] font-semibold">0.00 m/s · 0 RPM</span>
-                </div>
+                <!-- Top Viewport HUD Row (Flex wrap so left & right badges never overlap) -->
+                <div class="absolute top-3 left-3 right-3 z-10 pointer-events-none flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 text-xs text-slate-100 bg-slate-800/95 px-3 py-1.5 rounded-lg border border-slate-400/40 shadow-md shrink-0">
+                    <span class="font-semibold text-white">Waveshare JetBot ROS + RPLIDAR A1</span>
+                    <span aria-hidden="true" class="text-slate-400">·</span>
+                    <span id="hero-telemetry-readout" class="font-mono-tabular text-[#90E000] font-semibold">0.00 m/s · 0 RPM</span>
+                  </div>
 
-                <!-- Selected Part Callout (Top-Right) -->
-                <div
-                  id="hero-selected-part-banner"
-                  class="absolute top-4 right-4 z-10 pointer-events-none text-xs font-medium text-[#90E000] bg-slate-800/95 px-3.5 py-1.5 rounded-lg border border-[#76B900]/60 shadow-md"
-                >
-                  Nhấp vào linh kiện 3D hoặc dùng phím WASD để lái thử
+                  <div
+                    id="hero-selected-part-banner"
+                    class="text-xs font-medium text-[#90E000] bg-slate-800/95 px-3 py-1.5 rounded-lg border border-[#76B900]/60 shadow-md max-w-full truncate"
+                  >
+                    Nhấp vào linh kiện 3D hoặc dùng phím WASD để lái thử
+                  </div>
                 </div>
 
                 <!-- Isolated WebGL Mount Container -->
