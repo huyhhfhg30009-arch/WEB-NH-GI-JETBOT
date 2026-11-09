@@ -209,10 +209,17 @@ export async function deleteProject(projectId: number) {
   }
 }
 
+export class DuplicateReviewerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DuplicateReviewerError';
+  }
+}
+
 export async function rateProject(input: RateProjectInput) {
   try {
     await ensureDatabaseTables();
-    const cleanName = input.reviewerName.trim();
+    const cleanName = input.reviewerName.trim().replace(/\s+/g, ' ');
     const clampedStars = Math.max(1, Math.min(5, Math.round(input.stars)));
     const cleanComment = input.comment?.trim() || null;
 
@@ -223,32 +230,23 @@ export async function rateProject(input: RateProjectInput) {
       .where(eq(projectRatings.projectId, input.projectId));
 
     const matched = existingReviews.find(
-      (r) => r.reviewerName.trim().toLowerCase() === cleanName.toLowerCase(),
+      (r) =>
+        r.reviewerName.trim().replace(/\s+/g, ' ').toLowerCase() ===
+        cleanName.toLowerCase(),
     );
 
     if (matched) {
-      await db
-        .update(projectRatings)
-        .set({
-          reviewerName: cleanName,
-          stars: clampedStars,
-          comment: cleanComment,
-          createdAt: new Date(),
-        })
-        .where(
-          and(
-            eq(projectRatings.id, matched.id),
-            eq(projectRatings.projectId, input.projectId),
-          ),
-        );
-    } else {
-      await db.insert(projectRatings).values({
-        projectId: input.projectId,
-        reviewerName: cleanName,
-        stars: clampedStars,
-        comment: cleanComment,
-      });
+      throw new DuplicateReviewerError(
+        `Tên "${cleanName}" đã đánh giá dự án này rồi. Mỗi tên chỉ được đánh giá 1 lần.`,
+      );
     }
+
+    await db.insert(projectRatings).values({
+      projectId: input.projectId,
+      reviewerName: cleanName,
+      stars: clampedStars,
+      comment: cleanComment,
+    });
 
     const updatedReviews = await db
       .select()
@@ -258,8 +256,58 @@ export async function rateProject(input: RateProjectInput) {
 
     return updatedReviews;
   } catch (error) {
+    if (error instanceof DuplicateReviewerError) {
+      throw error;
+    }
     console.error('Database rateProject failed:', error);
     throw new Error('Failed to save project rating.', { cause: error });
+  }
+}
+
+export async function deleteProjectReview(
+  projectId: number,
+  reviewId: number,
+  reviewerName?: string,
+) {
+  try {
+    await ensureDatabaseTables();
+    if (Number.isInteger(reviewId) && reviewId > 0) {
+      await db
+        .delete(projectRatings)
+        .where(
+          and(
+            eq(projectRatings.id, reviewId),
+            eq(projectRatings.projectId, projectId),
+          ),
+        );
+    }
+    if (reviewerName && reviewerName.trim()) {
+      const existingReviews = await db
+        .select()
+        .from(projectRatings)
+        .where(eq(projectRatings.projectId, projectId));
+      const matched = existingReviews.find(
+        (r) =>
+          r.reviewerName.trim().toLowerCase() ===
+          reviewerName.trim().toLowerCase(),
+      );
+      if (matched) {
+        await db
+          .delete(projectRatings)
+          .where(eq(projectRatings.id, matched.id));
+      }
+    }
+
+    const updatedReviews = await db
+      .select()
+      .from(projectRatings)
+      .where(eq(projectRatings.projectId, projectId))
+      .orderBy(desc(projectRatings.createdAt), desc(projectRatings.id));
+
+    return updatedReviews;
+  } catch (error) {
+    console.error('Database deleteProjectReview failed:', error);
+    throw new Error('Failed to delete project review.', { cause: error });
   }
 }
 

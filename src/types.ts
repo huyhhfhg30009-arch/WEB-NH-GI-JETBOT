@@ -59,3 +59,15 @@ export interface JetBotTelemetry {
   headingDeg: number;
   selectedPartKey: string | null;
 }
+
+export interface MusicTrack {
+  id: number;
+  title: string;
+  artist: string;
+  sourceType: 'youtube' | 'audio';
+  url: string;
+  youtubeId?: string | null;
+  addedBy?: string | null;
+  createdAt?: string;
+}
+

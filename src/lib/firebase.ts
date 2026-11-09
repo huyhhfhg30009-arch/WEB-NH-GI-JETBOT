@@ -20,7 +20,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { ShowcaseProject } from '../types.ts';
+import type { MusicTrack, ShowcaseProject } from '../types.ts';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -28,6 +28,7 @@ export const googleAuthProvider = new GoogleAuthProvider();
 export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 const COLLECTION_NAME = 'showcase_projects';
+const MUSIC_COLLECTION_NAME = 'music_tracks';
 
 export async function testFirestoreConnection(): Promise<void> {
   try {
@@ -42,7 +43,7 @@ export async function testFirestoreConnection(): Promise<void> {
   }
 }
 
-function sanitizeProjectForFirestore(project: ShowcaseProject):ShowcaseProject {
+function sanitizeProjectForFirestore(project: ShowcaseProject): ShowcaseProject {
   return {
     id: Number(project.id),
     title: String(project.title || '').slice(0, 300),
@@ -67,6 +68,19 @@ function sanitizeProjectForFirestore(project: ShowcaseProject):ShowcaseProject {
         }))
       : [],
     createdAt: String(project.createdAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+function sanitizeMusicTrackForFirestore(track: MusicTrack): MusicTrack {
+  return {
+    id: Number(track.id),
+    title: String(track.title || '').slice(0, 250),
+    artist: String(track.artist || 'Nhạc nền Hub').slice(0, 200),
+    sourceType: track.sourceType === 'youtube' ? 'youtube' : 'audio',
+    url: String(track.url || '').slice(0, 2000),
+    youtubeId: track.youtubeId ? String(track.youtubeId).slice(0, 64) : null,
+    addedBy: track.addedBy ? String(track.addedBy).slice(0, 200) : 'Host Quản Trị Viên',
+    createdAt: String(track.createdAt || new Date().toISOString()).slice(0, 64),
   };
 }
 
@@ -145,5 +159,81 @@ export function subscribeToFirestoreProjects(
   );
 }
 
+export async function fetchMusicTracksFromFirestore(): Promise<MusicTrack[] | null> {
+  try {
+    const q = query(
+      collection(firestoreDb, MUSIC_COLLECTION_NAME),
+      orderBy('createdAt', 'asc'),
+    );
+    const snap = await getDocs(q);
+    const list: MusicTrack[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as MusicTrack;
+      if (data && data.id && data.title && data.url) {
+        list.push(data);
+      }
+    });
+    return list;
+  } catch (err) {
+    console.warn('Firestore music fetch warning:', err);
+    return null;
+  }
+}
+
+export async function saveMusicTrackToFirestore(
+  track: MusicTrack,
+): Promise<boolean> {
+  try {
+    const clean = sanitizeMusicTrackForFirestore(track);
+    const docId = `track_${clean.id}`;
+    await setDoc(doc(firestoreDb, MUSIC_COLLECTION_NAME, docId), clean);
+    return true;
+  } catch (err) {
+    console.warn('Firestore music save warning:', err);
+    return false;
+  }
+}
+
+export async function deleteMusicTrackFromFirestore(
+  trackId: number,
+): Promise<boolean> {
+  try {
+    const docId = `track_${trackId}`;
+    await deleteDoc(doc(firestoreDb, MUSIC_COLLECTION_NAME, docId));
+    return true;
+  } catch (err) {
+    console.warn('Firestore music delete warning:', err);
+    return false;
+  }
+}
+
+export function subscribeToFirestoreMusicTracks(
+  onUpdate: (tracks: MusicTrack[]) => void,
+): () => void {
+  const q = query(
+    collection(firestoreDb, MUSIC_COLLECTION_NAME),
+    orderBy('createdAt', 'asc'),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: MusicTrack[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as MusicTrack;
+        if (data && data.id && data.title && data.url) {
+          list.push(data);
+        }
+      });
+      if (list.length > 0) {
+        onUpdate(list);
+      }
+    },
+    (err) => {
+      console.warn('Firestore music subscription warning:', err);
+    },
+  );
+}
+
 export { signInWithPopup, signOut, onAuthStateChanged, firebaseConfig };
 export type { User };
+

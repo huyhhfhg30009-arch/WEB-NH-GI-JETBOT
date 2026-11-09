@@ -14,9 +14,15 @@ import {
   createProject,
   deleteProject,
   rateProject,
+  deleteProjectReview,
+  DuplicateReviewerError,
   incrementProjectLikes,
   updateProjectThumbnail,
 } from './src/db/projects.ts';
+import { DEFAULT_MUSIC_PLAYLIST } from './src/constants.ts';
+import type { MusicTrack } from './src/types.ts';
+
+let serverMusicPlaylist: MusicTrack[] = [...DEFAULT_MUSIC_PLAYLIST];
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -205,12 +211,54 @@ app.post('/api/projects/:id/rate', async (req, res) => {
 
     res.json({ reviews });
   } catch (error: unknown) {
+    if (error instanceof DuplicateReviewerError) {
+      return res.status(409).json({ error: error.message });
+    }
     console.error('Failed to rate project:', error);
     const message =
       error instanceof Error ? error.message : 'Failed to rate project';
     res.status(500).json({ error: message });
   }
 });
+
+// Delete a specific review of a project (Strictly restricted to authenticated Host account)
+app.delete(
+  '/api/projects/:id/reviews/:reviewId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const callerEmail = req.user?.email?.toLowerCase() || '';
+      if (callerEmail !== HOST_EMAIL) {
+        return res.status(403).json({
+          error: 'Chỉ tài khoản Host quản trị viên mới có quyền xóa đánh giá.',
+        });
+      }
+
+      const projectId = Number(req.params.id);
+      const reviewId = Number(req.params.reviewId);
+      const reviewerName =
+        typeof req.query.reviewerName === 'string'
+          ? req.query.reviewerName
+          : undefined;
+
+      if (!Number.isInteger(projectId) || projectId <= 0) {
+        return res.status(400).json({ error: 'Invalid project ID' });
+      }
+
+      const reviews = await deleteProjectReview(
+        projectId,
+        reviewId,
+        reviewerName,
+      );
+      res.json({ reviews });
+    } catch (error: unknown) {
+      console.error('Failed to delete project review:', error);
+      const message =
+        error instanceof Error ? error.message : 'Failed to delete review';
+      res.status(500).json({ error: message });
+    }
+  },
+);
 
 // Delete a project (Strictly restricted to authenticated Host account)
 app.delete('/api/projects/:id', requireAuth, async (req: AuthRequest, res) => {

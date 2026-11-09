@@ -66,12 +66,72 @@
         "reviews",
         "createdAt"
       ]
+    },
+    "MusicTrack": {
+      "title": "MusicTrack",
+      "description": "Background music track (YouTube link or direct audio URL) curated by the Host.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number",
+          "description": "Numeric track identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title.",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "artist": {
+          "type": "string",
+          "description": "Track artist or channel name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceType": {
+          "type": "string",
+          "description": "Either youtube or audio.",
+          "enum": ["youtube", "audio"]
+        },
+        "url": {
+          "type": "string",
+          "description": "YouTube video URL or direct audio stream URL.",
+          "minLength": 4,
+          "maxLength": 2000
+        },
+        "youtubeId": {
+          "type": "string",
+          "description": "Extracted 11-char YouTube video ID when sourceType is youtube.",
+          "maxLength": 64
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "Author/Host who added the track.",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "artist",
+        "sourceType",
+        "url",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/showcase_projects/{projectId}": {
       "schema": "ShowcaseProject",
       "description": "Stores NVIDIA JetBot 3D showcase projects and their 1-5 star reviews."
+    },
+    "/music_tracks/{trackId}": {
+      "schema": "MusicTrack",
+      "description": "Stores Host-curated background music tracks for the Showcase Hub."
     }
   }
 }

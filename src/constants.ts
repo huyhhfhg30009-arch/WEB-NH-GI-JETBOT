@@ -1,6 +1,7 @@
 import type {
   FeatureKey,
   JetBotComponentSpec,
+  MusicTrack,
   ShowcaseProject,
 } from './types.ts';
 
@@ -211,3 +212,47 @@ export const JETBOT_COMPONENT_SPECS: JetBotComponentSpec[] = [
     powerOrInterface: 'Nguồn sạc 12.6V · Giao tiếp I2C · Dual-band Wi-Fi MIMO 2 ăng-ten rời',
   },
 ];
+
+export const DEFAULT_MUSIC_PLAYLIST: MusicTrack[] = [
+  {
+    id: 1,
+    title: 'Lofi Hip Hop Radio — Beats to Study / Code Robotics',
+    artist: 'Lofi Girl (YouTube)',
+    sourceType: 'youtube',
+    url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
+    youtubeId: 'jfKfPfyJRdk',
+    addedBy: 'Host Quản Trị Viên',
+    createdAt: '2026-11-01T08:00:00.000Z',
+  },
+  {
+    id: 2,
+    title: 'Synthwave Radio — ChillSynth / Retro Future AI Lab',
+    artist: 'Lofi Girl Synthwave (YouTube)',
+    sourceType: 'youtube',
+    url: 'https://www.youtube.com/watch?v=4xDzrJKXOOY',
+    youtubeId: '4xDzrJKXOOY',
+    addedBy: 'Host Quản Trị Viên',
+    createdAt: '2026-11-02T08:00:00.000Z',
+  },
+  {
+    id: 3,
+    title: 'Cyberpunk Coding & Robotics Ambient Mix',
+    artist: 'Space Ambient (YouTube)',
+    sourceType: 'youtube',
+    url: 'https://www.youtube.com/watch?v=S_MOd40zlYU',
+    youtubeId: 'S_MOd40zlYU',
+    addedBy: 'Host Quản Trị Viên',
+    createdAt: '2026-11-03T08:00:00.000Z',
+  },
+  {
+    id: 4,
+    title: 'Electronic Cyber Lab (Direct Web Audio MP3)',
+    artist: 'SoundHelix Studio',
+    sourceType: 'audio',
+    url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
+    youtubeId: null,
+    addedBy: 'Host Quản Trị Viên',
+    createdAt: '2026-11-04T08:00:00.000Z',
+  },
+];
+
