@@ -102,6 +102,22 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
+    function isValidMusicBroadcast(data) {
+      return data.keys().hasAll(['currentTrackId', 'currentTrack', 'playlist', 'isPlaying', 'updatedAt'])
+        && data.keys().hasOnly(['currentTrackId', 'currentTrack', 'playlist', 'isPlaying', 'broadcastBy', 'updatedAt'])
+        && data.currentTrackId is number
+        && data.currentTrack is map
+        && data.currentTrack.keys().hasAll(['id', 'title', 'sourceType', 'url'])
+        && data.currentTrack.id is number
+        && data.currentTrack.title is string && data.currentTrack.title.size() >= 1 && data.currentTrack.title.size() <= 250
+        && (data.currentTrack.sourceType == 'youtube' || data.currentTrack.sourceType == 'audio')
+        && isSafeHttpUrl(data.currentTrack.url)
+        && data.playlist is list && data.playlist.size() <= 50
+        && data.isPlaying is bool
+        && (!('broadcastBy' in data) || data.broadcastBy == null || (data.broadcastBy is string && data.broadcastBy.size() <= 200))
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     match /test/{docId} {
       allow get: if isValidId(docId);
     }
@@ -126,6 +142,12 @@ service cloud.firestore {
         && incoming().id == resource.data.id
         && incoming().createdAt == resource.data.createdAt;
       allow delete: if isValidId(trackId);
+    }
+
+    match /music_broadcast/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if resource.data.currentTrackId is number;
+      allow create, update: if isValidId(docId) && isValidMusicBroadcast(incoming());
     }
 
     match /moderation_settings/{docId} {

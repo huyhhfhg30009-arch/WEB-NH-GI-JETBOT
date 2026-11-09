@@ -24,6 +24,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   FeatureKey,
   ModerationConfig,
+  MusicBroadcastState,
   MusicTrack,
   ShowcaseProject,
 } from '../types.ts';
@@ -36,6 +37,8 @@ export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId)
 
 const COLLECTION_NAME = 'showcase_projects';
 const MUSIC_COLLECTION_NAME = 'music_tracks';
+const MUSIC_BROADCAST_COLLECTION_NAME = 'music_broadcast';
+const MUSIC_BROADCAST_DOC_ID = 'current';
 const MODERATION_COLLECTION_NAME = 'moderation_settings';
 const MODERATION_DOC_ID = 'config';
 
@@ -352,6 +355,102 @@ export function subscribeToFirestoreMusicTracks(
     },
     (err) => {
       logFirestoreDiagnostics(err, OperationType.LIST, MUSIC_COLLECTION_NAME);
+    },
+  );
+}
+
+function sanitizeMusicBroadcastForFirestore(
+  state: Partial<MusicBroadcastState>,
+): MusicBroadcastState {
+  const current = state.currentTrack
+    ? sanitizeMusicTrackForFirestore(state.currentTrack)
+    : {
+        id: 1,
+        title: 'Lofi Hip Hop Radio',
+        artist: 'Lofi Girl',
+        sourceType: 'youtube' as const,
+        url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
+        youtubeId: 'jfKfPfyJRdk',
+        addedBy: 'Host Quản Trị Viên',
+        createdAt: new Date().toISOString(),
+      };
+
+  const playlist = Array.isArray(state.playlist) && state.playlist.length > 0
+    ? state.playlist.slice(0, 50).map(sanitizeMusicTrackForFirestore)
+    : [current];
+
+  return {
+    currentTrackId: Number(state.currentTrackId) || current.id,
+    currentTrack: current,
+    playlist,
+    isPlaying: typeof state.isPlaying === 'boolean' ? state.isPlaying : true,
+    broadcastBy: state.broadcastBy ? String(state.broadcastBy).slice(0, 200) : 'Host Quản Trị Viên',
+    updatedAt: String(state.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export async function fetchMusicBroadcastFromFirestore(): Promise<MusicBroadcastState | null> {
+  try {
+    const snap = await getDoc(
+      doc(firestoreDb, MUSIC_BROADCAST_COLLECTION_NAME, MUSIC_BROADCAST_DOC_ID),
+    );
+    if (!snap.exists()) return null;
+    return sanitizeMusicBroadcastForFirestore(
+      snap.data() as Partial<MusicBroadcastState>,
+    );
+  } catch (err) {
+    logFirestoreDiagnostics(
+      err,
+      OperationType.GET,
+      `${MUSIC_BROADCAST_COLLECTION_NAME}/${MUSIC_BROADCAST_DOC_ID}`,
+    );
+    return null;
+  }
+}
+
+export async function saveMusicBroadcastToFirestore(
+  state: MusicBroadcastState,
+): Promise<boolean> {
+  const clean = sanitizeMusicBroadcastForFirestore({
+    ...state,
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    await setDoc(
+      doc(firestoreDb, MUSIC_BROADCAST_COLLECTION_NAME, MUSIC_BROADCAST_DOC_ID),
+      clean,
+    );
+    return true;
+  } catch (err) {
+    logFirestoreDiagnostics(
+      err,
+      OperationType.WRITE,
+      `${MUSIC_BROADCAST_COLLECTION_NAME}/${MUSIC_BROADCAST_DOC_ID}`,
+    );
+    return false;
+  }
+}
+
+export function subscribeToFirestoreMusicBroadcast(
+  onUpdate: (state: MusicBroadcastState) => void,
+): () => void {
+  return onSnapshot(
+    doc(firestoreDb, MUSIC_BROADCAST_COLLECTION_NAME, MUSIC_BROADCAST_DOC_ID),
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate(
+          sanitizeMusicBroadcastForFirestore(
+            snap.data() as Partial<MusicBroadcastState>,
+          ),
+        );
+      }
+    },
+    (err) => {
+      logFirestoreDiagnostics(
+        err,
+        OperationType.GET,
+        `${MUSIC_BROADCAST_COLLECTION_NAME}/${MUSIC_BROADCAST_DOC_ID}`,
+      );
     },
   );
 }

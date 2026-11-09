@@ -25,6 +25,9 @@ import {
   saveMusicTrackToFirestore,
   deleteMusicTrackFromFirestore,
   subscribeToFirestoreMusicTracks,
+  fetchMusicBroadcastFromFirestore,
+  saveMusicBroadcastToFirestore,
+  subscribeToFirestoreMusicBroadcast,
   fetchModerationConfigFromFirestore,
   saveModerationConfigToFirestore,
   subscribeToFirestoreModerationConfig,
@@ -44,6 +47,7 @@ import type {
   JetBotTelemetry,
   ModerationCheckResult,
   ModerationConfig,
+  MusicBroadcastState,
   MusicTrack,
   ProjectReview,
   ShowcaseProject,
@@ -208,6 +212,8 @@ class JetBotShowcaseApp {
   private isHostMusicModalOpen = false;
   private isSecurityModalOpen = false;
   private isModerationModalOpen = false;
+  private isPersonalMode = false;
+  private hostBroadcastState: MusicBroadcastState | null = null;
   private moderationConfig: ModerationConfig = {
     ...DEFAULT_MODERATION_CONFIG,
     customBannedWords: [...DEFAULT_MODERATION_CONFIG.customBannedWords],
@@ -273,6 +279,34 @@ class JetBotShowcaseApp {
         if (this.isHostMusicModalOpen) {
           this.renderHostMusicModalTrackList();
         }
+      }
+    });
+
+    subscribeToFirestoreMusicBroadcast((broadcast) => {
+      if (!broadcast) return;
+      this.hostBroadcastState = broadcast;
+      if (Array.isArray(broadcast.playlist) && broadcast.playlist.length > 0) {
+        this.musicPlaylist = broadcast.playlist;
+        this.saveMusicPlaylistLocal();
+      }
+
+      // If visitor is in Broadcast Sync mode (default), automatically follow Host's song
+      if (!this.isPersonalMode) {
+        const matchedIdx = this.musicPlaylist.findIndex(
+          (t) => t.id === broadcast.currentTrackId,
+        );
+        if (matchedIdx !== -1 && matchedIdx !== this.currentTrackIndex) {
+          this.currentTrackIndex = matchedIdx;
+          this.loadedYtVideoId = null;
+          if (this.isMusicPlaying) {
+            this.startCurrentTrackPlayback();
+          }
+        }
+      }
+
+      this.renderFloatingMusicWidget();
+      if (this.isHostMusicModalOpen) {
+        this.renderHostMusicModalTrackList();
       }
     });
 
@@ -4308,7 +4342,7 @@ class JetBotShowcaseApp {
   // BACKGROUND MUSIC PLAYER (YOUTUBE IFRAME API + WEB AUDIO + HOST MANAGER)
   // =========================================================================
   private async loadMusicPlaylist() {
-    // Restore visitor's personal preference (selected track index, volume, or personal custom song)
+    // Restore visitor's personal preference (selected track index, volume, personal custom song, personal mode)
     try {
       const savedPref = localStorage.getItem(PERSONAL_MUSIC_PREF_KEY);
       if (savedPref) {
@@ -4316,6 +4350,7 @@ class JetBotShowcaseApp {
           trackIndex?: number;
           volume?: number;
           shuffle?: boolean;
+          isPersonalMode?: boolean;
           personalCustomTrack?: MusicTrack | null;
         };
         if (typeof pref.trackIndex === 'number' && pref.trackIndex >= 0) {
@@ -4327,6 +4362,9 @@ class JetBotShowcaseApp {
         if (typeof pref.shuffle === 'boolean') {
           this.isShuffleEnabled = pref.shuffle;
         }
+        if (typeof pref.isPersonalMode === 'boolean') {
+          this.isPersonalMode = pref.isPersonalMode;
+        }
         if (pref.personalCustomTrack && pref.personalCustomTrack.url) {
           this.personalCustomTrack = pref.personalCustomTrack;
         }
@@ -4335,7 +4373,27 @@ class JetBotShowcaseApp {
       // Ignore storage error
     }
 
-    // 1. Try Cloud Firestore first
+    // 1. Try Cloud Firestore Broadcast first (ensures instant cross-device sync from Host)
+    const broadcast = await fetchMusicBroadcastFromFirestore();
+    if (broadcast) {
+      this.hostBroadcastState = broadcast;
+      if (Array.isArray(broadcast.playlist) && broadcast.playlist.length > 0) {
+        this.musicPlaylist = broadcast.playlist;
+        this.saveMusicPlaylistLocal();
+      }
+      if (!this.isPersonalMode) {
+        const matchedIdx = this.musicPlaylist.findIndex(
+          (t) => t.id === broadcast.currentTrackId,
+        );
+        if (matchedIdx !== -1) {
+          this.currentTrackIndex = matchedIdx;
+        }
+      }
+      this.renderFloatingMusicWidget();
+      return;
+    }
+
+    // 2. Try Cloud Firestore Tracks
     const cloudTracks = await fetchMusicTracksFromFirestore();
     if (cloudTracks && cloudTracks.length > 0) {
       this.musicPlaylist = cloudTracks;
@@ -4347,19 +4405,30 @@ class JetBotShowcaseApp {
       return;
     }
 
-    // 2. Try backend /api/music
+    // 3. Try backend /api/music/broadcast
     try {
-      const res = await fetch('/api/music');
+      const res = await fetch('/api/music/broadcast');
       if (res.ok) {
-        const data = (await res.json()) as { tracks?: MusicTrack[] };
+        const data = (await res.json()) as {
+          broadcast?: MusicBroadcastState;
+          tracks?: MusicTrack[];
+        };
+        if (data.broadcast) {
+          this.hostBroadcastState = data.broadcast;
+        }
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {
           this.musicPlaylist = data.tracks;
           this.saveMusicPlaylistLocal();
-          for (const t of this.musicPlaylist) {
-            void saveMusicTrackToFirestore(t);
+          if (data.broadcast) {
+            void saveMusicBroadcastToFirestore(data.broadcast);
           }
-          if (this.currentTrackIndex >= this.musicPlaylist.length) {
-            this.currentTrackIndex = 0;
+          if (!this.isPersonalMode && data.broadcast) {
+            const matchedIdx = this.musicPlaylist.findIndex(
+              (t) => t.id === data.broadcast?.currentTrackId,
+            );
+            if (matchedIdx !== -1) {
+              this.currentTrackIndex = matchedIdx;
+            }
           }
           this.renderFloatingMusicWidget();
           return;
@@ -4369,7 +4438,7 @@ class JetBotShowcaseApp {
       // Fallback to localStorage or default playlist
     }
 
-    // 3. Fallback to localStorage or DEFAULT_MUSIC_PLAYLIST and seed Firestore
+    // 4. Fallback to localStorage or DEFAULT_MUSIC_PLAYLIST and seed Firestore
     try {
       const raw = localStorage.getItem(MUSIC_PLAYLIST_STORAGE_KEY);
       if (raw) {
@@ -4412,12 +4481,48 @@ class JetBotShowcaseApp {
           trackIndex: this.currentTrackIndex,
           volume: this.musicVolume,
           shuffle: this.isShuffleEnabled,
+          isPersonalMode: this.isPersonalMode,
           personalCustomTrack: this.personalCustomTrack,
         }),
       );
     } catch {
       // Ignore storage error
     }
+  }
+
+  private broadcastCurrentTrackToAllDevices() {
+    if (!this.isHostAuthenticated()) return;
+    const current = this.getActiveMusicTrack();
+    const state: MusicBroadcastState = {
+      currentTrackId: current.id,
+      currentTrack: { ...current },
+      playlist: [...this.musicPlaylist],
+      isPlaying: this.isMusicPlaying,
+      updatedAt: new Date().toISOString(),
+      broadcastBy: HOST_EMAIL,
+    };
+    this.hostBroadcastState = state;
+    void saveMusicBroadcastToFirestore(state);
+    void (async () => {
+      try {
+        const token = await this.getActiveBearerToken();
+        if (token) {
+          await fetch('/api/music/broadcast', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              currentTrackId: current.id,
+              isPlaying: this.isMusicPlaying,
+            }),
+          });
+        }
+      } catch {
+        // Ignore network warning
+      }
+    })();
   }
 
   private extractYouTubeId(rawUrl: string): string | null {
@@ -4701,7 +4806,13 @@ class JetBotShowcaseApp {
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
     const active = this.getActiveMusicTrack();
-    this.showToast(`🎲 Đang phát ngẫu nhiên: "${active.title}"`);
+    if (this.isHostAuthenticated()) {
+      this.broadcastCurrentTrackToAllDevices();
+      this.showToast(`📡 [Host Phát Sóng] Đang phát ngẫu nhiên: "${active.title}"`);
+    } else {
+      this.isPersonalMode = true;
+      this.showToast(`🎲 [Nghe riêng] Đang phát ngẫu nhiên: "${active.title}"`);
+    }
   }
 
   private playPrevMusicTrack() {
@@ -4717,6 +4828,12 @@ class JetBotShowcaseApp {
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
+    if (this.isHostAuthenticated()) {
+      this.broadcastCurrentTrackToAllDevices();
+    } else {
+      this.isPersonalMode = true;
+      this.renderFloatingMusicWidget();
+    }
   }
 
   private playNextMusicTrack() {
@@ -4731,6 +4848,12 @@ class JetBotShowcaseApp {
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
+    if (this.isHostAuthenticated()) {
+      this.broadcastCurrentTrackToAllDevices();
+    } else {
+      this.isPersonalMode = true;
+      this.renderFloatingMusicWidget();
+    }
   }
 
   private selectTrackByIndex(index: number) {
@@ -4740,6 +4863,16 @@ class JetBotShowcaseApp {
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
+    if (this.isHostAuthenticated()) {
+      this.broadcastCurrentTrackToAllDevices();
+      const track = this.getActiveMusicTrack();
+      this.showToast(`📡 [Host Broadcast] Đang phát sóng bài "${track.title}" cho toàn bộ thiết bị!`);
+    } else {
+      this.isPersonalMode = true;
+      this.renderFloatingMusicWidget();
+      const track = this.getActiveMusicTrack();
+      this.showToast(`🎧 [Nghe riêng] Đang phát bài "${track.title}" trên máy này.`);
+    }
   }
 
   private setMusicVolume(vol: number) {
@@ -4768,15 +4901,21 @@ class JetBotShowcaseApp {
       ${
         this.isMusicPickerOpen
           ? `
-        <!-- Personal Track Switcher Popover (Each viewer can choose their own preferred song locally) -->
-        <div class="nv-surface nv-modal-scroll w-[320px] sm:w-[360px] max-h-[65vh] overflow-y-auto rounded-2xl p-4 space-y-3.5 border border-[#76B900]/50 shadow-2xl bg-[#161F30]/95 backdrop-blur-md">
+        <!-- Music Switcher & Sync Manager Popover -->
+        <div class="nv-surface nv-modal-scroll w-[330px] sm:w-[380px] max-h-[70vh] overflow-y-auto rounded-2xl p-4 space-y-3.5 border border-[#76B900]/50 shadow-2xl bg-[#161F30]/95 backdrop-blur-md">
           <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
             <div>
               <div class="text-xs font-bold text-[#90E000] flex items-center gap-1.5">
-                <span>🎶 Đổi bài hát theo sở thích riêng</span>
+                <span>🎵 Trình phát nhạc nền Web</span>
               </div>
               <p class="text-[11px] text-slate-300 mt-0.5">
-                Lựa chọn của bạn chỉ phát trên máy bạn, không ảnh hưởng người xem khác.
+                ${
+                  isHost
+                    ? '👑 Bạn là Host: Đổi bài hoặc thêm nhạc sẽ đồng bộ ngay cho toàn bộ máy.'
+                    : this.isPersonalMode
+                      ? '🎧 Chế độ nghe riêng (Chỉ phát trên thiết bị này của bạn).'
+                      : '📡 Chế độ đồng bộ (Đang nghe theo nhạc Host phát chung).'
+                }
               </p>
             </div>
             <button
@@ -4787,6 +4926,59 @@ class JetBotShowcaseApp {
               Thu gọn
             </button>
           </div>
+
+          <!-- Real-Time Sync Status Banner -->
+          ${
+            isHost
+              ? `
+            <div class="p-2.5 rounded-xl bg-[#76B900]/15 border border-[#76B900]/40 text-xs text-[#90E000] space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="flex items-center gap-1.5 font-bold">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#76B900] animate-pulse"></span>
+                  👑 Quyền Host: Phát sóng đồng bộ
+                </span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-[#76B900] text-slate-950 font-bold">Toàn web</span>
+              </div>
+              <p class="text-[11px] text-slate-300 leading-relaxed">
+                Mọi bài hát bạn thêm hoặc chọn phát sẽ tự động đồng bộ tức thì cho tất cả khán giả đang xem.
+              </p>
+            </div>
+          `
+              : this.isPersonalMode
+                ? `
+            <div class="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs text-amber-200 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="flex items-center gap-1.5 font-bold">
+                  <span>🎧</span> Đang nghe riêng trên máy bạn
+                </span>
+                <button
+                  id="resync-host-music-btn"
+                  type="button"
+                  class="px-2 py-0.5 rounded bg-[#76B900] text-slate-950 text-[10px] font-bold hover:bg-[#86d100] cursor-pointer transition-colors"
+                >
+                  🔄 Đồng bộ lại Host
+                </button>
+              </div>
+              <p class="text-[11px] text-slate-300 leading-relaxed">
+                Bạn đang phát bài hát riêng trên máy này. Bấm "Đồng bộ lại Host" để quay lại nghe bài chung với mọi người.
+              </p>
+            </div>
+          `
+                : `
+            <div class="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-300 space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="flex items-center gap-1.5 font-bold">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  📡 Đang đồng bộ nhạc từ Host
+                </span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 border border-emerald-500/40 font-semibold">Tự động</span>
+              </div>
+              <p class="text-[11px] text-slate-300 leading-relaxed">
+                Bạn đang nghe bài hát Host phát chung. Nếu muốn nghe riêng, hãy chọn bài hoặc dán link phía dưới.
+              </p>
+            </div>
+          `
+          }
 
           <!-- Volume Control -->
           <div class="flex items-center gap-2.5 bg-[#0B0F19] px-3 py-2 rounded-xl border border-white/10">
@@ -4826,46 +5018,60 @@ class JetBotShowcaseApp {
           </div>
 
           <!-- Track List -->
-          <div class="space-y-1.5 max-h-44 overflow-y-auto nv-modal-scroll pr-1">
-            ${this.musicPlaylist
-              .map((track, idx) => {
-                const isSelected =
-                  !this.personalCustomTrack && idx === this.currentTrackIndex;
-                return `
-                <button
-                  type="button"
-                  data-pick-track-idx="${idx}"
-                  class="w-full text-left px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#76B900]/20 border-[#76B900] text-white'
-                      : 'bg-[#0B0F19]/90 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
-                  }"
-                >
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-semibold truncate ${isSelected ? 'text-[#90E000]' : 'text-white'}">
-                      ${isSelected && this.isMusicPlaying ? '▶ ' : ''}${this.escapeHtml(track.title)}
+          <div>
+            <div class="flex items-center justify-between text-[11px] text-slate-400 font-semibold mb-1.5 px-1">
+              <span>Danh sách bài hát (${this.musicPlaylist.length})</span>
+              <span>${isHost ? '👑 Bấm để phát sóng toàn web' : '🎧 Bấm để nghe riêng'}</span>
+            </div>
+            <div class="space-y-1.5 max-h-44 overflow-y-auto nv-modal-scroll pr-1">
+              ${this.musicPlaylist
+                .map((track, idx) => {
+                  const isSelected =
+                    !this.personalCustomTrack && idx === this.currentTrackIndex;
+                  return `
+                  <button
+                    type="button"
+                    data-pick-track-idx="${idx}"
+                    class="w-full text-left px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#76B900]/20 border-[#76B900] text-white'
+                        : 'bg-[#0B0F19]/90 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+                    }"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-semibold truncate ${isSelected ? 'text-[#90E000]' : 'text-white'}">
+                        ${isSelected && this.isMusicPlaying ? '▶ ' : ''}${this.escapeHtml(track.title)}
+                      </div>
+                      <div class="text-[10px] text-slate-400 truncate">
+                        ${this.escapeHtml(track.artist)} · ${track.sourceType === 'youtube' ? 'YouTube' : 'Web Audio'}
+                      </div>
                     </div>
-                    <div class="text-[10px] text-slate-400 truncate">
-                      ${this.escapeHtml(track.artist)} · ${track.sourceType === 'youtube' ? 'YouTube' : 'Web Audio'}
-                    </div>
-                  </div>
-                  <span class="text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ${
-                    isSelected
-                      ? 'bg-[#76B900] text-slate-950'
-                      : 'bg-white/5 text-slate-300'
-                  }">
-                    ${isSelected ? (this.isMusicPlaying ? 'Đang phát' : 'Đã chọn') : 'Nghe'}
-                  </span>
-                </button>
-              `;
-              })
-              .join('')}
+                    <span class="text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ${
+                      isSelected
+                        ? 'bg-[#76B900] text-slate-950'
+                        : 'bg-white/5 text-slate-300'
+                    }">
+                      ${
+                        isSelected
+                          ? this.isMusicPlaying
+                            ? 'Đang phát'
+                            : 'Đã chọn'
+                          : isHost
+                            ? '📡 Phát sóng'
+                            : '🎧 Nghe riêng'
+                      }
+                    </span>
+                  </button>
+                `;
+                })
+                .join('')}
+            </div>
           </div>
 
           <!-- Personal Custom Link (For individual viewer preference without modifying global playlist) -->
           <div class="pt-2 border-t border-white/10 space-y-1.5">
             <label for="personal-music-url-input" class="block text-[11px] font-semibold text-sky-300">
-              Hoặc dán link YouTube / MP3 yêu thích riêng của bạn:
+              🎧 Dán link YouTube / MP3 để nghe riêng (Không ảnh hưởng máy khác):
             </label>
             <div class="flex items-center gap-1.5">
               <input
@@ -4892,9 +5098,9 @@ class JetBotShowcaseApp {
               <button
                 id="popover-open-host-music-btn"
                 type="button"
-                class="w-full py-2 px-3 rounded-xl bg-[#76B900] hover:bg-[#86d100] text-slate-950 font-bold text-xs cursor-pointer transition-colors"
+                class="w-full py-2 px-3 rounded-xl bg-[#76B900] hover:bg-[#86d100] text-slate-950 font-bold text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5"
               >
-                🎵 Quản lý / Thêm nhạc nền chung (Quyền Host)
+                <span>🎵 Quản lý & Thêm nhạc đồng bộ toàn web (Host)</span>
               </button>
             </div>
           `
@@ -4927,16 +5133,30 @@ class JetBotShowcaseApp {
         <button
           id="music-title-toggle-btn"
           type="button"
-          title="Đang phát: ${this.escapeHtml(activeTrack.title)} — Nhấn để đổi bài hát tùy sở thích"
-          class="text-left min-w-0 max-w-[145px] sm:max-w-[210px] cursor-pointer group"
+          title="Đang phát: ${this.escapeHtml(activeTrack.title)} — Nhấn để đổi bài hát"
+          class="text-left min-w-0 max-w-[145px] sm:max-w-[215px] cursor-pointer group"
         >
           <div class="flex items-center gap-1.5">
-            <span class="text-[10px] font-semibold uppercase tracking-wider ${
-              this.isMusicPlaying ? 'text-[#90E000]' : 'text-slate-400'
-            }">
-              ${this.isMusicPlaying ? 'Đang phát' : 'Nhạc nền'}${this.isShuffleEnabled ? ' · 🔀' : ''}
-            </span>
-            <span class="text-[10px] text-sky-300 group-hover:underline">· Đổi bài ▴</span>
+            ${
+              isHost
+                ? `
+              <span class="text-[9px] font-bold text-[#90E000] uppercase tracking-wider flex items-center gap-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#76B900] animate-pulse"></span> Host Broadcast
+              </span>
+            `
+                : this.isPersonalMode
+                  ? `
+              <span class="text-[9px] font-semibold text-amber-300 flex items-center gap-1">
+                <span>🎧</span> Nghe riêng
+              </span>
+            `
+                  : `
+              <span class="text-[9px] font-semibold text-emerald-300 flex items-center gap-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Đồng bộ Host
+              </span>
+            `
+            }
+            <span class="text-[9px] text-sky-300 group-hover:underline">· Đổi bài ▴</span>
           </div>
           <div class="text-xs font-bold text-white truncate group-hover:text-[#90E000] transition-colors">
             ${this.escapeHtml(activeTrack.title)}
@@ -5031,6 +5251,26 @@ class JetBotShowcaseApp {
       });
 
     document
+      .getElementById('resync-host-music-btn')
+      ?.addEventListener('click', () => {
+        this.isPersonalMode = false;
+        this.personalCustomTrack = null;
+        if (this.hostBroadcastState) {
+          const matchedIdx = this.musicPlaylist.findIndex(
+            (t) => t.id === this.hostBroadcastState?.currentTrackId,
+          );
+          if (matchedIdx !== -1) {
+            this.currentTrackIndex = matchedIdx;
+          }
+        }
+        this.loadedYtVideoId = null;
+        this.savePersonalMusicPreference();
+        this.startCurrentTrackPlayback();
+        this.renderFloatingMusicWidget();
+        this.showToast('📡 Đã quay lại chế độ đồng bộ nhạc phát từ Host!');
+      });
+
+    document
       .getElementById('music-prev-btn')
       ?.addEventListener('click', () => this.playPrevMusicTrack());
 
@@ -5100,7 +5340,7 @@ class JetBotShowcaseApp {
       const ytId = this.extractYouTubeId(rawUrl);
       if (ytId) {
         let title = `Nhạc YouTube cá nhân (${ytId})`;
-        let artist = 'Tùy chọn cá nhân';
+        let artist = 'Tùy chọn riêng';
         const meta = await this.fetchYouTubeMetadata(ytId);
         if (meta) {
           title = meta.title;
@@ -5124,10 +5364,12 @@ class JetBotShowcaseApp {
           youtubeId: null,
         };
       }
+      this.isPersonalMode = true;
       this.loadedYtVideoId = null;
       this.savePersonalMusicPreference();
       this.startCurrentTrackPlayback();
-      this.showToast(`🎶 Đang phát bài hát riêng của bạn: "${this.personalCustomTrack.title}"`);
+      this.renderFloatingMusicWidget();
+      this.showToast(`🎧 Đang phát bài hát riêng: "${this.personalCustomTrack.title}" (Chỉ máy này nghe, không đồng bộ sang máy khác)`);
     });
   }
 
@@ -5436,7 +5678,7 @@ class JetBotShowcaseApp {
                   : 'bg-[#76B900]/20 hover:bg-[#76B900] text-[#90E000] hover:text-slate-950 border border-[#76B900]/50 font-semibold'
               } text-xs cursor-pointer transition-colors"
             >
-              ${isCurrent && this.isMusicPlaying ? '⏸ Đang phát' : '▶ Phát bài này'}
+              ${isCurrent && this.isMusicPlaying ? '⏸ Đang phát' : '📡 Phát đồng bộ toàn web'}
             </button>
             ${
               this.musicPlaylist.length > 1
@@ -5462,11 +5704,14 @@ class JetBotShowcaseApp {
       .forEach((btn) => {
         btn.addEventListener('click', () => {
           const idx = Number(btn.dataset.hostPlayIdx);
-          if (!this.personalCustomTrack && idx === this.currentTrackIndex) {
+          this.isPersonalMode = false;
+          this.personalCustomTrack = null;
+          if (idx === this.currentTrackIndex) {
             this.toggleMusicPlayPause();
           } else {
             this.selectTrackByIndex(idx);
           }
+          this.broadcastCurrentTrackToAllDevices();
           this.renderHostMusicModalTrackList();
         });
       });
@@ -5551,16 +5796,18 @@ class JetBotShowcaseApp {
     this.saveMusicPlaylistLocal();
     await saveMusicTrackToFirestore(newTrack);
 
+    this.isPersonalMode = false;
     this.personalCustomTrack = null;
     this.currentTrackIndex = this.musicPlaylist.length - 1;
     this.loadedYtVideoId = null;
     this.savePersonalMusicPreference();
     this.startCurrentTrackPlayback();
+    this.broadcastCurrentTrackToAllDevices();
 
     form.reset();
     if (errEl) errEl.classList.add('hidden');
     this.renderHostMusicModalTrackList();
-    this.showToast(`🎵 Đã thêm và phát bài hát "${newTrack.title}"!`);
+    this.showToast(`📡 Đã thêm và đồng bộ bài hát "${newTrack.title}" cho toàn bộ thiết bị!`);
   }
 
   private async handleHostDeleteMusicTrack(trackId: number) {
@@ -5572,6 +5819,7 @@ class JetBotShowcaseApp {
     }
     this.saveMusicPlaylistLocal();
     await deleteMusicTrackFromFirestore(trackId);
+    this.broadcastCurrentTrackToAllDevices();
 
     try {
       const token = await this.getActiveBearerToken();
@@ -5588,7 +5836,7 @@ class JetBotShowcaseApp {
     this.renderFloatingMusicWidget();
     this.renderHostMusicModalTrackList();
     if (target) {
-      this.showToast(`Đã xóa bài hát "${target.title}" khỏi danh sách.`);
+      this.showToast(`Đã xóa bài hát "${target.title}" khỏi danh sách và cập nhật toàn bộ thiết bị.`);
     }
   }
 

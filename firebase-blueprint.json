@@ -181,6 +181,45 @@
         "blockedLogs",
         "updatedAt"
       ]
+    },
+    "MusicBroadcastState": {
+      "title": "MusicBroadcastState",
+      "description": "Real-time Host background music broadcast state synced across all devices.",
+      "type": "object",
+      "properties": {
+        "currentTrackId": {
+          "type": "number",
+          "description": "Currently broadcast track ID."
+        },
+        "currentTrack": {
+          "type": "object",
+          "description": "Currently broadcast MusicTrack object."
+        },
+        "playlist": {
+          "type": "array",
+          "description": "Host-curated global playlist array."
+        },
+        "isPlaying": {
+          "type": "boolean",
+          "description": "Current play/pause state from Host."
+        },
+        "broadcastBy": {
+          "type": "string",
+          "description": "Host email or identifier.",
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last broadcast update."
+        }
+      },
+      "required": [
+        "currentTrackId",
+        "currentTrack",
+        "playlist",
+        "isPlaying",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -191,6 +230,10 @@
     "/music_tracks/{trackId}": {
       "schema": "MusicTrack",
       "description": "Stores Host-curated background music tracks for the Showcase Hub."
+    },
+    "/music_broadcast/{docId}": {
+      "schema": "MusicBroadcastState",
+      "description": "Stores the current Host music broadcast state synced to all visitors in real-time."
     },
     "/moderation_settings/{docId}": {
       "schema": "ModerationConfig",

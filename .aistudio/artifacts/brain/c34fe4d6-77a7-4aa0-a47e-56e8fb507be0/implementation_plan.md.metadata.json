@@ -1,6 +1,6 @@
 {
-  "summary":  "Kế hoạch cập nhật giao diện NVIDIA JetBot 3D Showcase Hub: Xóa 2 mục Thông số linh kiện và Hướng dẫn lắp ráp, chuyển nút Trải nghiệm trực tiếp thành mở tab mới, thay nút phụ bằng chức năng Đánh giá 1–5 sao theo tên người chấm kèm lịch sử nhận xét, và bổ sung Bảng xếp hạng các dự án được đánh giá cao nhất.",
-  "updatedAt":  "2026-11-09T04:00:38.099566695Z",
+  "summary":  "Kế hoạch triển khai tính năng Tìm kiếm bài hát YouTube trực tiếp, giữ nguyên bài đang phát khi tải bài mới, và phân tách phát nhạc độc lập giữa Host và Khách.",
+  "updatedAt":  "2026-11-09T19:44:02.159693362Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

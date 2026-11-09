@@ -71,6 +71,15 @@ export interface MusicTrack {
   createdAt?: string;
 }
 
+export interface MusicBroadcastState {
+  currentTrackId: number;
+  currentTrack: MusicTrack;
+  playlist: MusicTrack[];
+  isPlaying: boolean;
+  updatedAt: string;
+  broadcastBy?: string | null;
+}
+
 export interface BlockedContentLog {
   id: number;
   targetType: 'project' | 'review';

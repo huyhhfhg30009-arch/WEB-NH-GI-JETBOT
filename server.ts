@@ -27,9 +27,17 @@ import {
   checkProjectSubmissionModeration,
   checkReviewModeration,
 } from './src/lib/moderation.ts';
-import type { ModerationConfig, MusicTrack } from './src/types.ts';
+import type { ModerationConfig, MusicBroadcastState, MusicTrack } from './src/types.ts';
 
 let serverMusicPlaylist: MusicTrack[] = [...DEFAULT_MUSIC_PLAYLIST];
+let serverBroadcastState: MusicBroadcastState = {
+  currentTrackId: DEFAULT_MUSIC_PLAYLIST[0].id,
+  currentTrack: { ...DEFAULT_MUSIC_PLAYLIST[0] },
+  playlist: [...DEFAULT_MUSIC_PLAYLIST],
+  isPlaying: true,
+  updatedAt: new Date().toISOString(),
+  broadcastBy: HOST_EMAIL,
+};
 let serverModerationConfig: ModerationConfig = {
   ...DEFAULT_MODERATION_CONFIG,
   customBannedWords: [...DEFAULT_MODERATION_CONFIG.customBannedWords],
@@ -674,11 +682,39 @@ app.patch(
 );
 
 // ============================================================================
-// 6. BACKGROUND MUSIC API ROUTES (HOST-RESTRICTED MUTATIONS)
+// 6. BACKGROUND MUSIC API ROUTES (HOST-RESTRICTED MUTATIONS & BROADCAST SYNC)
 // ============================================================================
 app.get('/api/music', (_req, res) => {
   res.json({ tracks: serverMusicPlaylist });
 });
+
+app.get('/api/music/broadcast', (_req, res) => {
+  res.json({
+    broadcast: serverBroadcastState,
+    tracks: serverMusicPlaylist,
+  });
+});
+
+app.post(
+  '/api/music/broadcast',
+  createRateLimiter(30, 60_000),
+  requireHostAuth,
+  (req: AuthRequest, res) => {
+    const { currentTrackId, isPlaying } = req.body || {};
+    const track = serverMusicPlaylist.find((t) => t.id === Number(currentTrackId)) || serverMusicPlaylist[0];
+    if (track) {
+      serverBroadcastState = {
+        currentTrackId: track.id,
+        currentTrack: { ...track },
+        playlist: [...serverMusicPlaylist],
+        isPlaying: typeof isPlaying === 'boolean' ? isPlaying : true,
+        updatedAt: new Date().toISOString(),
+        broadcastBy: HOST_EMAIL,
+      };
+    }
+    res.json({ broadcast: serverBroadcastState });
+  },
+);
 
 app.post(
   '/api/music',
@@ -704,7 +740,7 @@ app.post(
       sourceType: sourceType === 'youtube' ? 'youtube' : 'audio',
       url: cleanUrl,
       youtubeId:
-        typeof youtubeId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(youtubeId)
+        typeof youtubeId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(youtubeId)
           ? youtubeId
           : null,
       addedBy: HOST_EMAIL,
@@ -712,7 +748,22 @@ app.post(
     };
 
     serverMusicPlaylist.push(newTrack);
-    res.status(201).json({ track: newTrack, tracks: serverMusicPlaylist });
+
+    // Synchronize broadcast to the newly uploaded track
+    serverBroadcastState = {
+      currentTrackId: newTrack.id,
+      currentTrack: { ...newTrack },
+      playlist: [...serverMusicPlaylist],
+      isPlaying: true,
+      updatedAt: new Date().toISOString(),
+      broadcastBy: HOST_EMAIL,
+    };
+
+    res.status(201).json({
+      track: newTrack,
+      tracks: serverMusicPlaylist,
+      broadcast: serverBroadcastState,
+    });
   },
 );
 
@@ -723,7 +774,25 @@ app.delete(
   (req: AuthRequest, res) => {
     const trackId = Number(req.params.id);
     serverMusicPlaylist = serverMusicPlaylist.filter((t) => t.id !== trackId);
-    res.json({ deletedId: trackId, tracks: serverMusicPlaylist });
+    if (serverBroadcastState.currentTrackId === trackId) {
+      const fallback = serverMusicPlaylist[0] || DEFAULT_MUSIC_PLAYLIST[0];
+      serverBroadcastState = {
+        currentTrackId: fallback.id,
+        currentTrack: { ...fallback },
+        playlist: [...serverMusicPlaylist],
+        isPlaying: serverBroadcastState.isPlaying,
+        updatedAt: new Date().toISOString(),
+        broadcastBy: HOST_EMAIL,
+      };
+    } else {
+      serverBroadcastState.playlist = [...serverMusicPlaylist];
+      serverBroadcastState.updatedAt = new Date().toISOString();
+    }
+    res.json({
+      deletedId: trackId,
+      tracks: serverMusicPlaylist,
+      broadcast: serverBroadcastState,
+    });
   },
 );
 
