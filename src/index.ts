@@ -259,23 +259,24 @@ class JetBotShowcaseApp {
               name="email"
               type="email"
               required
-              value="${HOST_EMAIL}"
-              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+              autocomplete="off"
+              placeholder="Nhập email tài khoản Host..."
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
             />
           </div>
 
           <div class="space-y-1.5">
             <label for="host-login-password" class="block text-xs font-semibold text-slate-200">
-              Mã xác thực Host (Mặc định: <code class="text-[#90E000]">jetbot2026</code>) <span class="text-[#76B900]">*</span>
+              Mật khẩu / Mã xác thực Host <span class="text-[#76B900]">*</span>
             </label>
             <input
               id="host-login-password"
               name="password"
               type="password"
               required
-              value="jetbot2026"
-              placeholder="Nhập mã xác thực Host..."
-              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
+              autocomplete="new-password"
+              placeholder="Nhập mật khẩu Host..."
+              class="w-full px-3.5 py-2.5 text-sm bg-[#0B0F19] text-white placeholder-slate-500 rounded-lg border border-white/15 focus:outline-none focus:border-[#76B900] font-mono-tabular"
             />
           </div>
 
