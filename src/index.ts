@@ -931,7 +931,7 @@ class JetBotShowcaseApp {
         <!-- 1-5 Star Project Rating Modal (By Reviewer Name) -->
         <div
           id="rating-modal"
-          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
         ></div>
@@ -939,7 +939,7 @@ class JetBotShowcaseApp {
         <!-- Host Delete Project Confirmation Modal -->
         <div
           id="delete-confirm-modal"
-          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
         ></div>
@@ -947,7 +947,7 @@ class JetBotShowcaseApp {
         <!-- Validated Submission Modal -->
         <div
           id="submission-modal"
-          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
         ></div>
@@ -955,7 +955,7 @@ class JetBotShowcaseApp {
         <!-- In-App Host Login Modal (Works on Vercel without popups) -->
         <div
           id="host-login-modal"
-          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
         ></div>
@@ -963,7 +963,7 @@ class JetBotShowcaseApp {
         <!-- Edit Project Thumbnail Modal (Change or adjust image after project link is posted) -->
         <div
           id="edit-thumbnail-modal"
-          class="fixed inset-0 z-50 hidden bg-black/80 items-center justify-center p-4 overflow-y-auto"
+          class="fixed inset-0 z-50 hidden bg-black/80 items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
         ></div>
@@ -1839,9 +1839,9 @@ class JetBotShowcaseApp {
       this.currentUser?.displayName || this.currentUser?.email || '';
 
     modal.innerHTML = `
-      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-6 my-8 border border-white/15">
+      <div class="nv-surface nv-modal-scroll w-full max-w-2xl max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 space-y-5 my-auto border border-white/15 shadow-2xl">
         <!-- Header -->
-        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+        <div class="sticky top-0 z-20 bg-[#161F30]/95 backdrop-blur-sm flex items-start justify-between gap-4 border-b border-white/10 pb-3 -mt-1 pt-1">
           <div class="space-y-1">
             <div class="text-xs font-semibold text-[#76B900] uppercase tracking-wide">
               Đánh giá dự án (1 đến 5 sao)
@@ -1859,7 +1859,7 @@ class JetBotShowcaseApp {
           <button
             id="close-rating-modal-btn"
             type="button"
-            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+            class="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
           >
             Đóng (Esc)
           </button>
@@ -2367,22 +2367,22 @@ class JetBotShowcaseApp {
       this.currentUser?.displayName || this.currentUser?.email || '';
 
     modal.innerHTML = `
-      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-6 my-8 border border-white/15">
-        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+      <div class="nv-surface nv-modal-scroll w-full max-w-2xl max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 space-y-5 my-auto border border-white/15 shadow-2xl">
+        <div class="sticky top-0 z-20 bg-[#161F30]/95 backdrop-blur-sm flex items-start justify-between gap-4 border-b border-white/10 pb-3 -mt-1 pt-1">
           <div>
-            <h2 class="text-xl sm:text-2xl font-bold text-white">
+            <h2 class="text-lg sm:text-xl font-bold text-white">
               Đăng tải Webapp NVIDIA JetBot 3D của bạn
             </h2>
-            <p class="mt-1 text-xs sm:text-sm text-slate-400">
+            <p class="mt-0.5 text-xs text-slate-300">
               Chia sẻ đường dẫn Webapp mô hình 3D hoặc giả lập điều khiển JetBot để mọi người cùng trải nghiệm và chấm sao.
             </p>
           </div>
           <button
             id="close-submit-modal-btn"
             type="button"
-            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer"
+            class="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
           >
-            Đóng
+            Đóng (Esc)
           </button>
         </div>
 
@@ -2688,7 +2688,7 @@ class JetBotShowcaseApp {
             </div>
           </div>
 
-          <div class="pt-3 border-t border-white/10 flex items-center justify-end gap-3">
+          <div class="sticky bottom-0 z-20 bg-[#161F30]/95 backdrop-blur-sm pt-3 pb-1 border-t border-white/10 flex items-center justify-end gap-3">
             <button
               id="cancel-submit-btn"
               type="button"
@@ -3189,6 +3189,9 @@ class JetBotShowcaseApp {
         const currentSrc =
           thumbFinalInput?.value.trim() || DEFAULT_JETBOT_THUMBNAIL;
         loadEditorSource(currentSrc);
+        setTimeout(() => {
+          editorPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 50);
       } else {
         editorPanel.classList.add('hidden');
       }
@@ -3254,13 +3257,13 @@ class JetBotShowcaseApp {
     document.body.style.overflow = 'hidden';
 
     modal.innerHTML = `
-      <div class="nv-surface w-full max-w-2xl rounded-2xl p-6 sm:p-8 space-y-5 my-8 border border-white/15">
-        <div class="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+      <div class="nv-surface nv-modal-scroll w-full max-w-2xl max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl p-5 sm:p-7 space-y-5 my-auto border border-white/15 shadow-2xl">
+        <div class="sticky top-0 z-20 bg-[#161F30]/95 backdrop-blur-sm flex items-start justify-between gap-4 border-b border-white/10 pb-3 -mt-1 pt-1">
           <div class="space-y-1">
             <div class="text-xs font-semibold text-sky-300 uppercase tracking-wide">
               Chỉnh sửa / Thay đổi ảnh đại diện dự án
             </div>
-            <h2 class="text-xl font-bold text-white">
+            <h2 class="text-lg sm:text-xl font-bold text-white">
               ${this.escapeHtml(project.title)}
             </h2>
             <p class="text-xs text-slate-300">
@@ -3270,7 +3273,7 @@ class JetBotShowcaseApp {
           <button
             id="close-edit-thumb-modal-btn"
             type="button"
-            class="px-3 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
+            class="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/5 rounded-lg border border-white/10 cursor-pointer shrink-0"
           >
             Đóng (Esc)
           </button>
@@ -3487,7 +3490,7 @@ class JetBotShowcaseApp {
             </div>
           </div>
 
-          <div class="pt-3 border-t border-white/10 flex items-center justify-end gap-3">
+          <div class="sticky bottom-0 z-20 bg-[#161F30]/95 backdrop-blur-sm pt-3 pb-1 border-t border-white/10 flex items-center justify-end gap-3">
             <button
               id="cancel-edit-thumb-btn"
               type="button"
