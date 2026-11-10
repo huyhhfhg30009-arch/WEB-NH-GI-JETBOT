@@ -24,11 +24,12 @@ service cloud.firestore {
       return thumb == null
         || (
           thumb is string
-          && thumb.size() <= 600000
+          && thumb.size() <= 800000
           && (
-            thumb.matches('^https?://[^\\s<>"]+$')
+            thumb.size() == 0
+            || thumb.matches('^https?://[^\\s<>"]+$')
             || thumb.matches('^/[^/][^\\s<>"]*$')
-            || thumb.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\\s]+$')
+            || thumb.matches('(?s)^data:image/(png|jpeg|jpg|webp|gif);base64,.*')
           )
         );
     }
@@ -124,34 +125,33 @@ service cloud.firestore {
 
     match /showcase_projects/{projectId} {
       allow get: if isValidId(projectId);
-      allow list: if resource.data.id is number;
+      allow list: if true;
       allow create: if isValidId(projectId) && isValidProject(incoming());
       allow update: if isValidId(projectId)
         && isValidProject(incoming())
-        && incoming().id == resource.data.id
-        && incoming().createdAt == resource.data.createdAt;
+        && incoming().id == resource.data.id;
       allow delete: if isValidId(projectId);
     }
 
     match /music_tracks/{trackId} {
       allow get: if isValidId(trackId);
-      allow list: if resource.data.id is number;
+      allow list: if true;
       allow create: if isValidId(trackId) && isValidMusicTrack(incoming());
       allow update: if isValidId(trackId)
         && isValidMusicTrack(incoming())
-        && incoming().id == resource.data.id
-        && incoming().createdAt == resource.data.createdAt;
+        && incoming().id == resource.data.id;
       allow delete: if isValidId(trackId);
     }
 
     match /music_broadcast/{docId} {
       allow get: if isValidId(docId);
-      allow list: if resource.data.currentTrackId is number;
+      allow list: if true;
       allow create, update: if isValidId(docId) && isValidMusicBroadcast(incoming());
     }
 
     match /moderation_settings/{docId} {
       allow get: if isValidId(docId);
+      allow list: if true;
       allow create, update: if isValidId(docId) && isValidModerationConfig(incoming());
     }
   }

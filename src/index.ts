@@ -68,7 +68,8 @@ interface YTPlayerInstance {
   pauseVideo: () => void;
   stopVideo: () => void;
   setVolume: (volume: number) => void;
-  getPlayerState?: () => number;
+  unMute?: () => void;
+  getPlayerState?: () => void | number;
 }
 
 declare global {
@@ -230,6 +231,9 @@ class JetBotShowcaseApp {
   private youtubeSearchResults: YouTubeSearchResult[] = [];
   private isSearchingYoutube = false;
   private youtubeSearchError = '';
+  private triedFailedYtVideoIds: Set<string> = new Set();
+  private lastFirestoreProjects: ShowcaseProject[] = [];
+  private lastApiProjects: ShowcaseProject[] = [];
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -248,13 +252,30 @@ class JetBotShowcaseApp {
       this.loadMusicPlaylist(),
     ]);
 
-    // Real-time cloud sync across all visitors & tabs (works on Vercel out of the box)
+    // Real-time cloud sync across all visitors & tabs (works on Vercel & AI Studio out of the box)
     subscribeToFirestoreProjects((cloudProjects) => {
       if (cloudProjects.length > 0) {
-        this.projects = cloudProjects;
+        this.lastFirestoreProjects = cloudProjects;
+        const merged = this.mergeAndDeduplicateProjects(
+          this.lastFirestoreProjects,
+          this.lastApiProjects,
+        );
+        const changed = JSON.stringify(merged) !== JSON.stringify(this.projects);
+        this.projects = merged;
         this.saveLocalFallback(this.projects);
-        this.refreshAllProjectViews();
+        if (changed) {
+          this.refreshAllProjectViews();
+        }
       }
+    });
+
+    // Periodic cross-device sync (merges both Cloud Firestore and /api/projects every 8 seconds)
+    window.setInterval(() => {
+      void this.loadProjects(true);
+    }, 8000);
+
+    window.addEventListener('focus', () => {
+      void this.loadProjects(true);
     });
 
     subscribeToFirestoreModerationConfig((cloudModConfig) => {
@@ -746,51 +767,140 @@ class JetBotShowcaseApp {
     }
   }
 
-  private async loadProjects() {
-    // 1. Try Cloud Firestore first (works on Vercel & all deployed domains with zero env vars)
-    const firestoreList = await fetchProjectsFromFirestore();
+  private normalizeProjectSignature(p: Pick<ShowcaseProject, 'title' | 'author'>): string {
+    return `${String(p.title || '').trim().toLowerCase()}|${String(p.author || '').trim().toLowerCase()}`;
+  }
+
+  private mergeAndDeduplicateProjects(
+    primaryList: ShowcaseProject[],
+    secondaryList: ShowcaseProject[],
+  ): ShowcaseProject[] {
+    const mapBySig = new Map<string, ShowcaseProject>();
+
+    for (const item of [...primaryList, ...secondaryList]) {
+      if (!item || !item.title) continue;
+      const sig = this.normalizeProjectSignature(item);
+      const existing = mapBySig.get(sig);
+      if (!existing) {
+        mapBySig.set(sig, {
+          ...item,
+          reviews: Array.isArray(item.reviews) ? [...item.reviews] : [],
+        });
+      } else {
+        // Merge reviews by reviewerName (case-insensitive) and take max likes
+        const mergedReviews = [...(existing.reviews || [])];
+        for (const rev of item.reviews || []) {
+          const revHas = mergedReviews.some(
+            (r) =>
+              r.reviewerName.trim().toLowerCase() ===
+              rev.reviewerName.trim().toLowerCase(),
+          );
+          if (!revHas) {
+            mergedReviews.push(rev);
+          }
+        }
+        mapBySig.set(sig, {
+          ...existing,
+          likes: Math.max(Number(existing.likes) || 0, Number(item.likes) || 0),
+          thumbnailUrl: existing.thumbnailUrl || item.thumbnailUrl || null,
+          reviews: mergedReviews,
+        });
+      }
+    }
+
+    return Array.from(mapBySig.values()).sort((a, b) => {
+      const timeA = Date.parse(String(a.createdAt || '')) || 0;
+      const timeB = Date.parse(String(b.createdAt || '')) || 0;
+      return timeB - timeA;
+    });
+  }
+
+  private async loadProjects(silent = false) {
+    // Fetch BOTH Cloud Firestore and backend /api/projects in parallel so all devices see all uploaded projects
+    const [firestoreResult, apiResult] = await Promise.allSettled([
+      fetchProjectsFromFirestore(),
+      fetch('/api/projects').then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { projects?: ShowcaseProject[] };
+        return Array.isArray(data.projects) ? data.projects : [];
+      }),
+    ]);
+
+    const firestoreList =
+      firestoreResult.status === 'fulfilled' && Array.isArray(firestoreResult.value)
+        ? firestoreResult.value
+        : null;
+    const apiList =
+      apiResult.status === 'fulfilled' && Array.isArray(apiResult.value)
+        ? apiResult.value.map((p) => ({
+            ...p,
+            reviews: Array.isArray(p.reviews) ? p.reviews : [],
+          }))
+        : null;
+
     if (firestoreList && firestoreList.length > 0) {
-      this.projects = firestoreList;
+      this.lastFirestoreProjects = firestoreList;
+    }
+    if (apiList && apiList.length > 0) {
+      this.lastApiProjects = apiList;
+    }
+
+    // Bidirectional background sync:
+    // 1. Any project in /api/projects missing from Firestore -> save to Firestore
+    if (apiList && apiList.length > 0 && firestoreList) {
+      for (const apiProj of apiList) {
+        const sig = this.normalizeProjectSignature(apiProj);
+        const inFirestore = firestoreList.some(
+          (fp) => fp.id === apiProj.id || this.normalizeProjectSignature(fp) === sig,
+        );
+        if (!inFirestore) {
+          void saveProjectToFirestore(apiProj);
+        }
+      }
+    }
+
+    // 2. Any project in Firestore missing from /api/projects -> POST to /api/projects
+    if (firestoreList && firestoreList.length > 0 && apiList) {
+      for (const fsProj of firestoreList) {
+        const sig = this.normalizeProjectSignature(fsProj);
+        const inApi = apiList.some(
+          (ap) => ap.id === fsProj.id || this.normalizeProjectSignature(ap) === sig,
+        );
+        if (!inApi) {
+          void fetch('/api/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(fsProj),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    const merged = this.mergeAndDeduplicateProjects(
+      this.lastFirestoreProjects,
+      this.lastApiProjects,
+    );
+
+    if (merged.length > 0) {
+      const changed = JSON.stringify(merged) !== JSON.stringify(this.projects);
+      this.projects = merged;
       this.saveLocalFallback(this.projects);
-      this.refreshAllProjectViews();
+      if (!silent || changed) {
+        this.refreshAllProjectViews();
+      }
       return;
     }
 
-    // 2. Try backend /api/projects (PostgreSQL / Supabase / Cloud SQL)
-    try {
-      const response = await fetch('/api/projects');
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const data = (await response.json()) as { projects?: ShowcaseProject[] };
-      if (Array.isArray(data.projects) && data.projects.length > 0) {
-        this.projects = data.projects.map((p, idx) => ({
-          ...p,
-          reviews:
-            Array.isArray(p.reviews) && p.reviews.length > 0
-              ? p.reviews
-              : FALLBACK_SHOWCASE_PROJECTS[idx]?.reviews || [],
-        }));
-        this.saveLocalFallback(this.projects);
-        // Seed Cloud Firestore in background so Vercel deployments share the same live data
+    // 3. Fallback if both cloud stores are empty/offline on first boot
+    if (!silent) {
+      this.projects = this.loadLocalFallback();
+      if (firestoreList && firestoreList.length === 0) {
         for (const proj of this.projects) {
           void saveProjectToFirestore(proj);
         }
-        this.refreshAllProjectViews();
-        return;
       }
-    } catch {
-      // Backend API unreachable or unconfigured on static host
+      this.refreshAllProjectViews();
     }
-
-    // 3. Seed Cloud Firestore with initial projects if Firestore collection was empty
-    this.projects = this.loadLocalFallback();
-    if (firestoreList && firestoreList.length === 0) {
-      for (const proj of this.projects) {
-        void saveProjectToFirestore(proj);
-      }
-    }
-    this.refreshAllProjectViews();
   }
 
   private refreshAllProjectViews() {
@@ -1223,10 +1333,10 @@ class JetBotShowcaseApp {
           aria-modal="true"
         ></div>
 
-        <!-- Hidden YouTube IFrame API Background Audio Mount -->
+        <!-- Hidden YouTube IFrame API Background Audio Mount (256x144 off-screen to satisfy YouTube minimum 200x112 viewport requirement) -->
         <div
           id="yt-hidden-player-host"
-          class="fixed bottom-1 left-1 w-[2px] h-[2px] opacity-[0.01] pointer-events-none overflow-hidden -z-10"
+          class="fixed -left-[9999px] bottom-0 w-[256px] h-[144px] pointer-events-none overflow-hidden"
           aria-hidden="true"
         >
           <div id="yt-bg-player-frame"></div>
@@ -2117,7 +2227,16 @@ class JetBotShowcaseApp {
     }
 
     await deleteProjectFromFirestore(target.id);
-    this.projects = this.projects.filter((p) => p.id !== target.id);
+    const targetSig = this.normalizeProjectSignature(target);
+    this.lastFirestoreProjects = this.lastFirestoreProjects.filter(
+      (p) => p.id !== target.id && this.normalizeProjectSignature(p) !== targetSig,
+    );
+    this.lastApiProjects = this.lastApiProjects.filter(
+      (p) => p.id !== target.id && this.normalizeProjectSignature(p) !== targetSig,
+    );
+    this.projects = this.projects.filter(
+      (p) => p.id !== target.id && this.normalizeProjectSignature(p) !== targetSig,
+    );
     this.saveLocalFallback(this.projects);
     this.closeDeleteConfirmModal();
     this.refreshAllProjectViews();
@@ -4286,7 +4405,12 @@ class JetBotShowcaseApp {
           ...data.project,
           reviews: data.project.reviews || [],
         };
-        this.projects.unshift(createdProj);
+        this.lastApiProjects.unshift(createdProj);
+        this.lastFirestoreProjects.unshift(createdProj);
+        this.projects = this.mergeAndDeduplicateProjects(
+          this.lastFirestoreProjects,
+          this.lastApiProjects,
+        );
         await saveProjectToFirestore(createdProj);
       } else {
         throw new Error('Fallback to cloud Firestore persistence');
@@ -4304,7 +4428,11 @@ class JetBotShowcaseApp {
         reviews: [],
         createdAt: new Date().toISOString(),
       };
-      this.projects.unshift(cloudProject);
+      this.lastFirestoreProjects.unshift(cloudProject);
+      this.projects = this.mergeAndDeduplicateProjects(
+        this.lastFirestoreProjects,
+        this.lastApiProjects,
+      );
       await saveProjectToFirestore(cloudProject);
     } finally {
       this.isSubmitting = false;
@@ -4519,23 +4647,23 @@ class JetBotShowcaseApp {
     })();
   }
 
-  private extractYouTubeId(rawUrl: string): string | null {
+  private extractYouTubeId(rawUrl: string, allowBareId = false): string | null {
     const trimmed = rawUrl.trim();
     if (!trimmed) return null;
 
-    // Direct 11-char YouTube ID
-    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
-      return trimmed;
-    }
-
     // Match watch?v=, youtu.be/, embed/, shorts/, live/
     const patterns = [
-      /(?:youtube\.com\/watch\?.*v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/i,
-      /[?&]v=([a-zA-Z0-9_-]{11})/i,
+      /(?:youtube\.com\/watch\?.*v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|youtube\.com\/live\/|youtube-nocookie\.com\/embed\/)([a-zA-Z0-9_-]{11})/i,
+      /^https?:\/\/[^/]*youtube[^/]*\/.*[?&]v=([a-zA-Z0-9_-]{11})/i,
     ];
     for (const pattern of patterns) {
       const m = trimmed.match(pattern);
       if (m?.[1]) return m[1];
+    }
+
+    // Only accept bare 11-char ID when explicitly allowed (e.g. direct ID field, never in song name search)
+    if (allowBareId && /^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
+      return trimmed;
     }
     return null;
   }
@@ -4579,6 +4707,150 @@ class JetBotShowcaseApp {
     void saveMusicBroadcastToFirestore(state);
   }
 
+  private sortEmbedFriendlyResults(items: YouTubeSearchResult[]): YouTubeSearchResult[] {
+    const scoreItem = (item: YouTubeSearchResult): number => {
+      const t = (item.title || '').toLowerCase();
+      const c = (item.channel || '').toLowerCase();
+      let s = 0;
+      if (/(lyrics|lyric|lời bài hát|vietsub|audio|official audio|topic|lofi|chill|remix|cover|acoustic)/i.test(t)) {
+        s += 3;
+      }
+      if (c.includes('- topic')) s += 2;
+      if (/(official music video|official video|m\/v|\bmv\b)/i.test(t) || c.endsWith('vevo')) {
+        s -= 2;
+      }
+      return s;
+    };
+    return [...items].sort((a, b) => scoreItem(b) - scoreItem(a));
+  }
+
+  private async fetchYouTubeSearchWithFallbacks(
+    rawQuery: string,
+  ): Promise<YouTubeSearchResult[]> {
+    const q = rawQuery.trim();
+    if (!q) return [];
+
+    // 1. Check if user pasted a direct YouTube URL
+    const directYtId = this.extractYouTubeId(q, false);
+    if (directYtId) {
+      let title = `Video YouTube (${directYtId})`;
+      let channel = 'YouTube Video';
+      const meta = await this.fetchYouTubeMetadata(directYtId);
+      if (meta) {
+        title = meta.title;
+        channel = meta.author;
+      }
+      return [
+        {
+          videoId: directYtId,
+          title,
+          channel,
+          thumbnail: `https://img.youtube.com/vi/${directYtId}/hqdefault.jpg`,
+          duration: '',
+          url: `https://www.youtube.com/watch?v=${directYtId}`,
+        },
+      ];
+    }
+
+    // 2. Check sensitive content moderation on client
+    const modCheck = checkProjectSubmissionModeration(
+      {
+        title: q,
+        author: 'Search',
+        webappUrl: 'https://youtube.com',
+        description: q,
+      },
+      this.moderationConfig,
+    );
+    if (modCheck.blocked) {
+      throw new Error(modCheck.reason);
+    }
+
+    // 3. Primary: Backend /api/music/search-youtube
+    try {
+      const res = await fetch(`/api/music/search-youtube?q=${encodeURIComponent(q)}`);
+      if (res.status === 422) {
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          message?: string;
+        };
+        throw new Error(errData.error || errData.message || 'Từ khóa tìm kiếm chứa nội dung nhạy cảm.');
+      }
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = (await res.json()) as {
+            results?: YouTubeSearchResult[];
+            error?: string;
+          };
+          if (data.error) {
+            throw new Error(data.error);
+          }
+          if (Array.isArray(data.results) && data.results.length > 0) {
+            return this.sortEmbedFriendlyResults(data.results);
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('nhạy cảm')) {
+        throw err;
+      }
+      // Continue to client-side public API fallbacks
+    }
+
+    // 4. Client-Side Direct Fallback (Works on static Vercel & anywhere without backend)
+    const pipedEndpoints = [
+      `https://api.piped.private.coffee/search?q=${encodeURIComponent(q)}&filter=videos`,
+      `https://pipedapi.kavin.rocks/search?q=${encodeURIComponent(q)}&filter=videos`,
+    ];
+
+    for (const endpoint of pipedEndpoints) {
+      try {
+        const res = await fetch(endpoint, {
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          items?: Array<{
+            url?: string;
+            title?: string;
+            uploaderName?: string;
+            duration?: number;
+          }>;
+        };
+        const items = data?.items || [];
+        const parsed: YouTubeSearchResult[] = [];
+        for (const item of items) {
+          const vidMatch = String(item.url || '').match(/v=([a-zA-Z0-9_-]{11})/);
+          if (!vidMatch?.[1]) continue;
+          const videoId = vidMatch[1];
+          if (parsed.some((r) => r.videoId === videoId)) continue;
+          const durSec = Number(item.duration) || 0;
+          const duration =
+            durSec > 0
+              ? `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}`
+              : '';
+          parsed.push({
+            videoId,
+            title: String(item.title || `YouTube (${videoId})`).slice(0, 200),
+            channel: String(item.uploaderName || 'YouTube').slice(0, 100),
+            thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+            duration,
+            url: `https://www.youtube.com/watch?v=${videoId}`,
+          });
+          if (parsed.length >= 10) break;
+        }
+        if (parsed.length > 0) {
+          return this.sortEmbedFriendlyResults(parsed);
+        }
+      } catch {
+        // Try next fallback endpoint
+      }
+    }
+
+    return [];
+  }
+
   private async searchYouTubeTracks(query: string): Promise<void> {
     const q = query.trim();
     if (!q) {
@@ -4593,44 +4865,12 @@ class JetBotShowcaseApp {
       this.renderHostMusicModalTrackList();
     }
 
-    // Direct YouTube URL or 11-char ID check
-    const directYtId = this.extractYouTubeId(q);
-    if (directYtId) {
-      this.isSearchingYoutube = false;
-      this.youtubeSearchError = '';
-      this.youtubeSearchResults = [
-        {
-          videoId: directYtId,
-          title: `Video YouTube (${directYtId})`,
-          channel: 'YouTube Video',
-          thumbnail: `https://img.youtube.com/vi/${directYtId}/hqdefault.jpg`,
-          duration: '',
-          url: `https://www.youtube.com/watch?v=${directYtId}`,
-        },
-      ];
-      this.renderFloatingMusicWidget();
-      if (this.isHostMusicModalOpen) {
-        this.renderHostMusicModalTrackList();
-      }
-      return;
-    }
-
     try {
-      const res = await fetch(`/api/music/search-youtube?q=${encodeURIComponent(q)}`);
-      const data = (await res.json().catch(() => ({}))) as {
-        results?: YouTubeSearchResult[];
-        error?: string;
-        message?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || data.message || 'Không thể tìm kiếm bài hát trên YouTube lúc này.');
-      }
-      if (data.error) {
-        throw new Error(data.error);
-      }
-      this.youtubeSearchResults = data.results || [];
+      const results = await this.fetchYouTubeSearchWithFallbacks(q);
+      this.youtubeSearchResults = results;
       if (this.youtubeSearchResults.length === 0) {
-        this.youtubeSearchError = 'Không tìm thấy kết quả nào phù hợp trên YouTube. Bạn hãy thử từ khóa khác hoặc dán trực tiếp link bài hát.';
+        this.youtubeSearchError =
+          'Không tìm thấy kết quả nào phù hợp trên YouTube. Bạn hãy thử từ khóa khác hoặc dán trực tiếp link bài hát.';
       }
     } catch (err: unknown) {
       this.youtubeSearchError =
@@ -4646,6 +4886,7 @@ class JetBotShowcaseApp {
   }
 
   private playSearchResultImmediately(result: YouTubeSearchResult) {
+    this.triedFailedYtVideoIds.clear();
     this.personalCustomTrack = {
       id: Date.now(),
       title: result.title,
@@ -4717,6 +4958,66 @@ class JetBotShowcaseApp {
     this.showToast(`✓ Đã thêm "${newTrack.title}" vào kho chung (vẫn giữ bài đang phát)!`);
   }
 
+  private async handleYoutubeEmbedErrorFallback() {
+    if (this.loadedYtVideoId) {
+      this.triedFailedYtVideoIds.add(this.loadedYtVideoId);
+    }
+
+    // 1. If we have other untried search results in youtubeSearchResults, try the next embed-friendly one automatically!
+    const nextCandidate = this.youtubeSearchResults.find(
+      (r) => !this.triedFailedYtVideoIds.has(r.videoId),
+    );
+    if (nextCandidate && this.personalCustomTrack) {
+      this.personalCustomTrack = {
+        ...this.personalCustomTrack,
+        url: nextCandidate.url,
+        youtubeId: nextCandidate.videoId,
+      };
+      this.loadedYtVideoId = null;
+      this.savePersonalMusicPreference();
+      this.startCurrentTrackPlayback();
+      return;
+    }
+
+    // 2. Otherwise search for "<current track title> lyrics audio" which allows 3rd-party embedding
+    const active = this.getActiveMusicTrack();
+    if (active && active.title && this.triedFailedYtVideoIds.size <= 3) {
+      try {
+        const cleanSongTitle = active.title
+          .replace(/\(official.*?\)|\[official.*?\]/gi, '')
+          .trim();
+        const backupResults = await this.fetchYouTubeSearchWithFallbacks(
+          `${cleanSongTitle} lyrics audio`,
+        );
+        const backup = backupResults.find(
+          (r) => !this.triedFailedYtVideoIds.has(r.videoId),
+        );
+        if (backup) {
+          if (this.personalCustomTrack) {
+            this.personalCustomTrack = {
+              ...this.personalCustomTrack,
+              url: backup.url,
+              youtubeId: backup.videoId,
+            };
+          } else {
+            active.youtubeId = backup.videoId;
+            active.url = backup.url;
+          }
+          this.loadedYtVideoId = null;
+          this.startCurrentTrackPlayback();
+          return;
+        }
+      } catch {
+        // Proceed to next track fallback
+      }
+    }
+
+    this.showToast(
+      'Video YouTube này bị chủ sở hữu chặn nhúng trên web. Đang chuyển sang bài tiếp theo...',
+    );
+    this.playNextMusicTrack();
+  }
+
   private initMusicPlayerEngine() {
     if (!this.audioEl) {
       this.audioEl = new Audio();
@@ -4755,8 +5056,8 @@ class JetBotShowcaseApp {
           : 'jfKfPfyJRdk';
 
       this.ytPlayer = new window.YT.Player('yt-bg-player-frame', {
-        width: '200',
-        height: '112',
+        width: '256',
+        height: '144',
         videoId: initialVideoId,
         playerVars: {
           autoplay: 0,
@@ -4771,6 +5072,7 @@ class JetBotShowcaseApp {
         events: {
           onReady: (event) => {
             this.ytPlayerReady = true;
+            event.target.unMute?.();
             event.target.setVolume(this.musicVolume);
             if (this.pendingYtVideoId) {
               const vid = this.pendingYtVideoId;
@@ -4790,27 +5092,32 @@ class JetBotShowcaseApp {
             const playingState = window.YT?.PlayerState?.PLAYING ?? 1;
             const pausedState = window.YT?.PlayerState?.PAUSED ?? 2;
 
+            const activeElId = document.activeElement?.id || '';
+            const isTypingInMusicInput =
+              activeElId === 'yt-song-search-input' ||
+              activeElId === 'personal-music-url-input';
+
             if (event.data === endedState) {
               this.playNextMusicTrack();
             } else if (event.data === playingState) {
               if (!this.isMusicPlaying) {
                 this.isMusicPlaying = true;
-                this.renderFloatingMusicWidget();
+                if (!isTypingInMusicInput) {
+                  this.renderFloatingMusicWidget();
+                }
               }
             } else if (event.data === pausedState) {
-              // Keep UI synced if paused
-              if (this.isMusicPlaying) {
+              if (this.isMusicPlaying && !this.pendingYtVideoId) {
                 this.isMusicPlaying = false;
-                this.renderFloatingMusicWidget();
+                if (!isTypingInMusicInput) {
+                  this.renderFloatingMusicWidget();
+                }
               }
             }
           },
           onError: () => {
             if (this.isMusicPlaying) {
-              this.showToast(
-                'Video YouTube này bị chủ sở hữu chặn nhúng trên web. Đang chuyển sang bài tiếp theo...',
-              );
-              this.playNextMusicTrack();
+              void this.handleYoutubeEmbedErrorFallback();
             }
           },
         },
@@ -4845,7 +5152,7 @@ class JetBotShowcaseApp {
     if (!track) return;
 
     if (track.sourceType === 'youtube') {
-      const ytId = track.youtubeId || this.extractYouTubeId(track.url);
+      const ytId = track.youtubeId || this.extractYouTubeId(track.url, true);
       if (!ytId) {
         this.showToast('Link YouTube không hợp lệ.');
         return;
@@ -4856,6 +5163,7 @@ class JetBotShowcaseApp {
       }
       this.isMusicPlaying = true;
       if (this.ytPlayer && this.ytPlayerReady) {
+        this.ytPlayer.unMute?.();
         this.ytPlayer.setVolume(this.musicVolume);
         if (this.loadedYtVideoId !== ytId) {
           this.loadedYtVideoId = ytId;
@@ -5462,6 +5770,9 @@ class JetBotShowcaseApp {
     };
 
     ytSearchBtn?.addEventListener('click', triggerYtSearch);
+    ytSearchInput?.addEventListener('input', () => {
+      this.youtubeSearchQuery = ytSearchInput.value;
+    });
     ytSearchInput?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -5892,19 +6203,7 @@ class JetBotShowcaseApp {
         `;
       }
       try {
-        const res = await fetch(`/api/music/search-youtube?q=${encodeURIComponent(q)}`);
-        const data = (await res.json().catch(() => ({}))) as {
-          results?: YouTubeSearchResult[];
-          error?: string;
-          message?: string;
-        };
-        if (!res.ok) {
-          throw new Error(data.error || data.message || 'Không thể tìm kiếm trên YouTube lúc này.');
-        }
-        if (data.error) {
-          throw new Error(data.error);
-        }
-        const results = data.results || [];
+        const results = await this.fetchYouTubeSearchWithFallbacks(q);
         if (results.length === 0) {
           if (hostModalResultsBox) {
             hostModalResultsBox.innerHTML = `
@@ -5934,6 +6233,13 @@ class JetBotShowcaseApp {
               <div class="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  data-host-modal-play-vid="${this.escapeHtml(r.videoId)}"
+                  class="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-slate-950 border border-sky-400/40 text-xs font-bold cursor-pointer transition-colors"
+                >
+                  ▶ Nghe thử
+                </button>
+                <button
+                  type="button"
                   data-host-modal-add-vid="${this.escapeHtml(r.videoId)}"
                   class="px-3 py-1.5 rounded-lg bg-[#76B900] hover:bg-[#86d100] text-slate-950 text-xs font-bold cursor-pointer transition-colors"
                 >
@@ -5944,6 +6250,18 @@ class JetBotShowcaseApp {
           `,
             )
             .join('');
+
+          hostModalResultsBox
+            .querySelectorAll<HTMLButtonElement>('button[data-host-modal-play-vid]')
+            .forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const vid = btn.dataset.hostModalPlayVid;
+                const target = results.find((item) => item.videoId === vid);
+                if (target) {
+                  this.playSearchResultImmediately(target);
+                }
+              });
+            });
 
           hostModalResultsBox
             .querySelectorAll<HTMLButtonElement>('button[data-host-modal-add-vid]')

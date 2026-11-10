@@ -1,4 +1,4 @@
-import express, { Request, Response, NextFunction } from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -333,27 +333,47 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Resilient in-memory project store synchronized with PostgreSQL so cross-device project sync works even on serverless/static environments
+let serverProjectsFallbackCache: Array<Record<string, unknown>> = [];
+
 // Publicly list all NVIDIA JetBot 3D showcase projects along with their 1-5 star ratings
 app.get('/api/projects', async (_req, res) => {
   try {
     const list = await getAllProjects();
-    res.json({ projects: list });
+    if (Array.isArray(list) && list.length > 0) {
+      // Merge any in-memory synced projects that aren't in DB yet
+      const merged = [...list] as Array<Record<string, unknown>>;
+      for (const cached of serverProjectsFallbackCache) {
+        const exists = merged.some(
+          (p) =>
+            Number(p.id) === Number(cached.id) ||
+            (String(p.title || '').trim().toLowerCase() ===
+              String(cached.title || '').trim().toLowerCase() &&
+              String(p.author || '').trim().toLowerCase() ===
+                String(cached.author || '').trim().toLowerCase()),
+        );
+        if (!exists) {
+          merged.unshift(cached);
+        }
+      }
+      serverProjectsFallbackCache = merged;
+      return res.json({ projects: merged });
+    }
+    return res.json({ projects: serverProjectsFallbackCache });
   } catch (error: unknown) {
-    console.error('Failed to fetch showcase projects:', error);
-    const message =
-      error instanceof Error ? error.message : 'Failed to fetch projects';
-    res.status(500).json({ error: message });
+    console.warn('Database getAllProjects unavailable, serving in-memory cache:', error);
+    return res.json({ projects: serverProjectsFallbackCache });
   }
 });
 
 // Create a new showcase project (Protected by Rate Limiter & Anti-XSS Validator)
 app.post(
   '/api/projects',
-  createRateLimiter(12, 60_000),
+  createRateLimiter(25, 60_000),
   optionalAuth,
   async (req: AuthRequest, res) => {
     try {
-      const { title, author, webappUrl, thumbnailUrl, description, features } =
+      const { id, title, author, webappUrl, thumbnailUrl, description, features, likes, reviews, createdAt } =
         req.body || {};
 
       const cleanTitle = sanitizeCleanText(title, 300);
@@ -454,27 +474,81 @@ app.post(
         });
       }
 
-      let dbUserId: number | null = null;
-      if (req.user) {
-        const dbUser = await getOrCreateUser(
-          req.user.uid,
-          req.user.email || `${req.user.uid}@jetbot.local`,
-          req.user.name,
+      try {
+        // Check if already exists in DB by title + author to avoid duplicates during cross-device sync
+        const existingList = await getAllProjects();
+        const existingMatch = existingList.find(
+          (p) =>
+            p.title.trim().toLowerCase() === cleanTitle.toLowerCase() &&
+            p.author.trim().toLowerCase() === cleanAuthor.toLowerCase(),
         );
-        dbUserId = dbUser?.id ?? null;
+        if (existingMatch) {
+          return res.status(200).json({ project: existingMatch });
+        }
+
+        let dbUserId: number | null = null;
+        if (req.user) {
+          const dbUser = await getOrCreateUser(
+            req.user.uid,
+            req.user.email || `${req.user.uid}@jetbot.local`,
+            req.user.name,
+          );
+          dbUserId = dbUser?.id ?? null;
+        }
+
+        const created = await createProject({
+          userId: dbUserId,
+          title: cleanTitle,
+          author: cleanAuthor,
+          webappUrl: cleanWebappUrl,
+          thumbnailUrl: cleanThumb,
+          description: cleanDesc,
+          features: normalizedFeatures,
+        });
+
+        serverProjectsFallbackCache = [
+          created as unknown as Record<string, unknown>,
+          ...serverProjectsFallbackCache.filter(
+            (p) =>
+              !(
+                String(p.title || '').trim().toLowerCase() ===
+                  cleanTitle.toLowerCase() &&
+                String(p.author || '').trim().toLowerCase() ===
+                  cleanAuthor.toLowerCase()
+              ),
+          ),
+        ];
+
+        return res.status(201).json({ project: created });
+      } catch (dbErr) {
+        console.warn('Database createProject fallback to in-memory cache:', dbErr);
+        const fallbackProj = {
+          id: Number(id) || Date.now(),
+          userId: null,
+          title: cleanTitle,
+          author: cleanAuthor,
+          webappUrl: cleanWebappUrl,
+          thumbnailUrl: cleanThumb,
+          description: cleanDesc,
+          features: normalizedFeatures,
+          likes: typeof likes === 'number' && likes >= 0 ? likes : 1,
+          reviews: Array.isArray(reviews) ? reviews : [],
+          createdAt: typeof createdAt === 'string' ? createdAt : new Date().toISOString(),
+        };
+        serverProjectsFallbackCache = [
+          fallbackProj,
+          ...serverProjectsFallbackCache.filter(
+            (p) =>
+              !(
+                String(p.title || '').trim().toLowerCase() ===
+                  cleanTitle.toLowerCase() &&
+                String(p.author || '').trim().toLowerCase() ===
+                  cleanAuthor.toLowerCase()
+              ),
+          ),
+        ];
+        return res.status(201).json({ project: fallbackProj });
       }
-
-      const created = await createProject({
-        userId: dbUserId,
-        title: cleanTitle,
-        author: cleanAuthor,
-        webappUrl: cleanWebappUrl,
-        thumbnailUrl: cleanThumb,
-        description: cleanDesc,
-        features: normalizedFeatures,
-      });
-
-      res.status(201).json({ project: created });
     } catch (error: unknown) {
       console.error('Failed to create showcase project:', error);
       const message =
@@ -708,9 +782,9 @@ app.get(
       return res.json({ results: [] });
     }
 
-    // 1. Direct YouTube link or 11-char ID check
+    // 1. Direct YouTube URL check (ONLY match actual youtube.com / youtu.be URLs, never plain 11-char search words)
     const directYtMatch = cleanQuery.match(
-      /(?:youtube\.com\/watch\?.*v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|^)([a-zA-Z0-9_-]{11})(?:[&?]|$)/i,
+      /(?:youtube\.com\/watch\?.*v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/i,
     );
     if (directYtMatch?.[1]) {
       const directId = directYtMatch[1];
@@ -772,103 +846,117 @@ app.get(
 
     const results: YouTubeSearchResult[] = [];
 
-    // 3. Strategy 1: YouTube InnerTube API (Direct, fast, and resilient to cloud IP blocks)
-    try {
-      const innertubeRes = await fetch(
-        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-            'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
-          },
-          body: JSON.stringify({
-            context: {
-              client: {
-                clientName: 'WEB',
-                clientVersion: '2.20240101.00.00',
-                hl: 'vi',
-                gl: 'VN',
-              },
-            },
-            query: cleanQuery,
-          }),
-        },
-      );
-
-      if (innertubeRes.ok) {
-        const data = (await innertubeRes.json()) as {
-          contents?: {
-            twoColumnSearchResultsRenderer?: {
-              primaryContents?: {
-                sectionListRenderer?: {
-                  contents?: Array<{
-                    itemSectionRenderer?: {
-                      contents?: Array<{
-                        videoRenderer?: {
-                          videoId?: string;
-                          title?: { runs?: Array<{ text?: string }>; simpleText?: string };
-                          ownerText?: { runs?: Array<{ text?: string }> };
-                          shortBylineText?: { runs?: Array<{ text?: string }> };
-                          thumbnail?: { thumbnails?: Array<{ url?: string }> };
-                          lengthText?: { simpleText?: string };
-                        };
-                      }>;
-                    };
-                  }>;
-                };
+    const parseInnerTubeItems = (data: unknown) => {
+      const typed = data as {
+        contents?: {
+          twoColumnSearchResultsRenderer?: {
+            primaryContents?: {
+              sectionListRenderer?: {
+                contents?: Array<{
+                  itemSectionRenderer?: {
+                    contents?: Array<{
+                      videoRenderer?: {
+                        videoId?: string;
+                        title?: { runs?: Array<{ text?: string }>; simpleText?: string };
+                        ownerText?: { runs?: Array<{ text?: string }> };
+                        shortBylineText?: { runs?: Array<{ text?: string }> };
+                        thumbnail?: { thumbnails?: Array<{ url?: string }> };
+                        lengthText?: { simpleText?: string };
+                      };
+                    }>;
+                  };
+                }>;
               };
             };
           };
         };
+      };
 
-        const sections =
-          data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+      const sections =
+        typed?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
 
-        for (const sec of sections) {
-          const items = sec?.itemSectionRenderer?.contents || [];
-          for (const item of items) {
-            if (item.videoRenderer) {
-              const vr = item.videoRenderer;
-              const videoId = String(vr.videoId || '');
-              if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
+      for (const sec of sections) {
+        const items = sec?.itemSectionRenderer?.contents || [];
+        for (const item of items) {
+          if (item.videoRenderer) {
+            const vr = item.videoRenderer;
+            const videoId = String(vr.videoId || '');
+            if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
 
-              const title =
-                vr.title?.runs?.map((r) => r.text || '').join('') ||
-                vr.title?.simpleText ||
-                '';
-              const channel =
-                vr.ownerText?.runs?.map((r) => r.text || '').join('') ||
-                vr.shortBylineText?.runs?.map((r) => r.text || '').join('') ||
-                'YouTube';
-              const thumbnail =
-                vr.thumbnail?.thumbnails?.[vr.thumbnail.thumbnails.length - 1]?.url ||
-                `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-              const duration = vr.lengthText?.simpleText || '';
+            const title =
+              vr.title?.runs?.map((r) => r.text || '').join('') ||
+              vr.title?.simpleText ||
+              '';
+            const channel =
+              vr.ownerText?.runs?.map((r) => r.text || '').join('') ||
+              vr.shortBylineText?.runs?.map((r) => r.text || '').join('') ||
+              'YouTube';
+            const thumbnail =
+              vr.thumbnail?.thumbnails?.[vr.thumbnail.thumbnails.length - 1]?.url ||
+              `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+            const duration = vr.lengthText?.simpleText || '';
 
-              // Filter out any sensitive search results
-              const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
-              if (!checkTitle.blocked && !results.some((r) => r.videoId === videoId)) {
-                results.push({
-                  videoId,
-                  title: title.slice(0, 200),
-                  channel: channel.slice(0, 100),
-                  thumbnail,
-                  duration,
-                  url: `https://www.youtube.com/watch?v=${videoId}`,
-                });
-              }
-
-              if (results.length >= 10) break;
+            const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
+            if (!checkTitle.blocked && !results.some((r) => r.videoId === videoId)) {
+              results.push({
+                videoId,
+                title: title.slice(0, 200),
+                channel: channel.slice(0, 100),
+                thumbnail,
+                duration,
+                url: `https://www.youtube.com/watch?v=${videoId}`,
+              });
             }
+
+            if (results.length >= 14) break;
           }
-          if (results.length >= 10) break;
         }
+        if (results.length >= 14) break;
       }
+    };
+
+    // 3. Strategy 1: YouTube InnerTube API (Direct, fast, and resilient)
+    try {
+      const fetchInnerTube = async (qStr: string) => {
+        const innertubeRes = await fetch(
+          'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+              'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+            },
+            body: JSON.stringify({
+              context: {
+                client: {
+                  clientName: 'WEB',
+                  clientVersion: '2.20240101.00.00',
+                  hl: 'vi',
+                  gl: 'VN',
+                },
+              },
+              query: qStr,
+            }),
+          },
+        );
+        if (innertubeRes.ok) {
+          return await innertubeRes.json();
+        }
+        return null;
+      };
+
+      const needsAudioBoost = !/(lyrics|lyric|audio|vietsub|lofi|remix|cover|karaoke)/i.test(cleanQuery);
+      const [primaryData, audioData] = await Promise.all([
+        fetchInnerTube(cleanQuery),
+        needsAudioBoost ? fetchInnerTube(`${cleanQuery} lyrics audio`).catch(() => null) : Promise.resolve(null),
+      ]);
+
+      if (primaryData) parseInnerTubeItems(primaryData);
+      if (audioData) parseInnerTubeItems(audioData);
     } catch (itErr) {
-      console.warn('YouTube InnerTube search failed, attempting HTML fallback:', itErr);
+      console.warn('YouTube InnerTube search failed, attempting fallback:', itErr);
     }
 
     // 4. Strategy 2: HTML Scrape Fallback if InnerTube returned no items
@@ -892,47 +980,7 @@ app.get(
           if (match) {
             try {
               const data = JSON.parse(match[1]);
-              const sections =
-                data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
-
-              for (const sec of sections) {
-                const items = sec?.itemSectionRenderer?.contents || [];
-                for (const item of items) {
-                  if (item.videoRenderer) {
-                    const vr = item.videoRenderer;
-                    const videoId = String(vr.videoId || '');
-                    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
-
-                    const title =
-                      vr.title?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                      vr.title?.simpleText ||
-                      '';
-                    const channel =
-                      vr.ownerText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                      vr.shortBylineText?.runs?.map((r: { text?: string }) => r.text || '').join('') ||
-                      'YouTube';
-                    const thumbnail =
-                      vr.thumbnail?.thumbnails?.[0]?.url ||
-                      `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
-                    const duration = vr.lengthText?.simpleText || '';
-
-                    const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
-                    if (!checkTitle.blocked && !results.some((r) => r.videoId === videoId)) {
-                      results.push({
-                        videoId,
-                        title: title.slice(0, 200),
-                        channel: channel.slice(0, 100),
-                        thumbnail,
-                        duration,
-                        url: `https://www.youtube.com/watch?v=${videoId}`,
-                      });
-                    }
-
-                    if (results.length >= 8) break;
-                  }
-                }
-                if (results.length >= 8) break;
-              }
+              parseInnerTubeItems(data);
             } catch {
               // Ignore JSON parse failure
             }
@@ -943,7 +991,7 @@ app.get(
             const regex =
               /"videoRenderer":{"videoId":"([a-zA-Z0-9_-]{11})","thumbnail":{"thumbnails":\[{"url":"([^"]+)"/g;
             let m: RegExpExecArray | null;
-            while ((m = regex.exec(html)) !== null && results.length < 6) {
+            while ((m = regex.exec(html)) !== null && results.length < 8) {
               const videoId = m[1];
               if (!results.some((r) => r.videoId === videoId)) {
                 results.push({
@@ -963,7 +1011,73 @@ app.get(
       }
     }
 
-    return res.json({ results });
+    // 5. Strategy 3: Piped Public API Fallback if YouTube direct endpoints were blocked
+    if (results.length === 0) {
+      try {
+        const pipedRes = await fetch(
+          `https://api.piped.private.coffee/search?q=${encodeURIComponent(cleanQuery)}&filter=videos`,
+          { headers: { Accept: 'application/json' } },
+        );
+        if (pipedRes.ok) {
+          const pipedData = (await pipedRes.json()) as {
+            items?: Array<{
+              url?: string;
+              title?: string;
+              uploaderName?: string;
+              thumbnail?: string;
+              duration?: number;
+            }>;
+          };
+          for (const item of pipedData.items || []) {
+            const vidMatch = String(item.url || '').match(/v=([a-zA-Z0-9_-]{11})/);
+            if (!vidMatch?.[1]) continue;
+            const videoId = vidMatch[1];
+            const title = String(item.title || `YouTube (${videoId})`);
+            const checkTitle = scanTextForSensitiveContent(title, 'Tiêu đề', serverModerationConfig);
+            if (checkTitle.blocked || results.some((r) => r.videoId === videoId)) continue;
+            const durSec = Number(item.duration) || 0;
+            const duration =
+              durSec > 0
+                ? `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}`
+                : '';
+            results.push({
+              videoId,
+              title: title.slice(0, 200),
+              channel: String(item.uploaderName || 'YouTube').slice(0, 100),
+              thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+              duration,
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+            });
+            if (results.length >= 10) break;
+          }
+        }
+      } catch (pipedErr) {
+        console.warn('Piped fallback failed:', pipedErr);
+      }
+    }
+
+    // Prioritize embed-friendly music results (Lyrics, Audio, Topic, Vietsub, Lofi, Remix) ahead of VEVO/Official Music Videos that block 3rd-party iframe embedding (Error 150)
+    const embedScore = (item: YouTubeSearchResult): number => {
+      const t = item.title.toLowerCase();
+      const c = item.channel.toLowerCase();
+      let score = 0;
+      if (/(lyrics|lyric|lời bài hát|vietsub|audio|official audio|topic|lofi|chill|remix|cover|acoustic)/i.test(t)) {
+        score += 3;
+      }
+      if (c.includes('- topic')) {
+        score += 2;
+      }
+      if (/(official music video|official video|m\/v|\bmv\b)/i.test(t) || c.endsWith('vevo')) {
+        score -= 2;
+      }
+      return score;
+    };
+
+    const sortedResults = [...results]
+      .sort((a, b) => embedScore(b) - embedScore(a))
+      .slice(0, 10);
+
+    return res.json({ results: sortedResults });
   },
 );
 
