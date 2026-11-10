@@ -279,8 +279,20 @@ class JetBotShowcaseApp {
     });
 
     subscribeToFirestoreModerationConfig((cloudModConfig) => {
-      this.moderationConfig = cloudModConfig;
-      this.saveModerationConfigLocal();
+      if (localStorage.getItem('nvidia_jetbot_moderation_reset_zero_v2') !== '1') {
+        localStorage.setItem('nvidia_jetbot_moderation_reset_zero_v2', '1');
+        this.moderationConfig = {
+          ...cloudModConfig,
+          blockedCount: 0,
+          blockedLogs: [],
+          updatedAt: new Date().toISOString(),
+        };
+        this.saveModerationConfigLocal();
+        void saveModerationConfigToFirestore(this.moderationConfig);
+      } else {
+        this.moderationConfig = cloudModConfig;
+        this.saveModerationConfigLocal();
+      }
       this.refreshAllProjectViews();
       if (this.isModerationModalOpen) {
         this.renderHostModerationModalContent();
@@ -5329,6 +5341,8 @@ class JetBotShowcaseApp {
 
     const activeTrack = this.getActiveMusicTrack();
     const isHost = this.isHostAuthenticated();
+    const dupInfo = this.getDuplicateMusicTracksInfo();
+    const dupCount = dupInfo.duplicateTracks.length;
 
     container.innerHTML = `
       ${
@@ -5525,47 +5539,82 @@ class JetBotShowcaseApp {
 
           <!-- Track List -->
           <div>
-            <div class="flex items-center justify-between text-[11px] text-slate-400 font-semibold mb-1.5 px-1">
+            <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-semibold mb-1.5 px-1">
               <span>Danh sách bài hát kho chung (${this.musicPlaylist.length})</span>
-              <span>Bấm để nghe</span>
+              <button
+                id="popover-remove-duplicate-music-btn"
+                type="button"
+                title="Tự động lọc và xóa toàn bộ bài hát bị trùng lặp"
+                class="px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                  dupCount > 0
+                    ? 'bg-amber-500/20 hover:bg-amber-500 border-amber-400/60 text-amber-200 hover:text-slate-950'
+                    : 'bg-white/5 hover:bg-white/15 border-white/15 text-slate-300 hover:text-white'
+                }"
+              >
+                <span>🧹 Xóa bài trùng${dupCount > 0 ? ` (${dupCount})` : ''}</span>
+              </button>
             </div>
             <div class="space-y-1.5 max-h-44 overflow-y-auto nv-modal-scroll pr-1">
               ${this.musicPlaylist
                 .map((track, idx) => {
                   const isSelected =
                     !this.personalCustomTrack && idx === this.currentTrackIndex;
+                  const isDuplicate = dupInfo.duplicateIndices.has(idx);
                   return `
-                  <button
-                    type="button"
-                    data-pick-track-idx="${idx}"
-                    class="w-full text-left px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#76B900]/20 border-[#76B900] text-white'
-                        : 'bg-[#0B0F19]/90 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
-                    }"
-                  >
-                    <div class="min-w-0 flex-1">
-                      <div class="text-xs font-semibold truncate ${isSelected ? 'text-[#90E000]' : 'text-white'}">
-                        ${isSelected && this.isMusicPlaying ? '▶ ' : ''}${this.escapeHtml(track.title)}
-                      </div>
-                      <div class="text-[10px] text-slate-400 truncate">
-                        ${this.escapeHtml(track.artist)} · ${track.sourceType === 'youtube' ? 'YouTube' : 'Web Audio'}
-                      </div>
-                    </div>
-                    <span class="text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ${
-                      isSelected
-                        ? 'bg-[#76B900] text-slate-950'
-                        : 'bg-white/5 text-slate-300'
-                    }">
-                      ${
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-pick-track-idx="${idx}"
+                      class="min-w-0 flex-1 text-left px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                         isSelected
-                          ? this.isMusicPlaying
-                            ? 'Đang phát'
-                            : 'Đã chọn'
-                          : '▶ Phát'
-                      }
-                    </span>
-                  </button>
+                          ? 'bg-[#76B900]/20 border-[#76B900] text-white'
+                          : isDuplicate
+                            ? 'bg-amber-950/30 border-amber-500/40 text-slate-200 hover:border-amber-400'
+                            : 'bg-[#0B0F19]/90 border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+                      }"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="text-xs font-semibold truncate flex items-center gap-1.5 ${isSelected ? 'text-[#90E000]' : 'text-white'}">
+                          <span class="truncate">${isSelected && this.isMusicPlaying ? '▶ ' : ''}${this.escapeHtml(track.title)}</span>
+                          ${
+                            isDuplicate
+                              ? `<span class="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-300 border border-amber-400/40 shrink-0">Trùng</span>`
+                              : ''
+                          }
+                        </div>
+                        <div class="text-[10px] text-slate-400 truncate">
+                          ${this.escapeHtml(track.artist)} · ${track.sourceType === 'youtube' ? 'YouTube' : 'Web Audio'}
+                        </div>
+                      </div>
+                      <span class="text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ${
+                        isSelected
+                          ? 'bg-[#76B900] text-slate-950'
+                          : 'bg-white/5 text-slate-300'
+                      }">
+                        ${
+                          isSelected
+                            ? this.isMusicPlaying
+                              ? 'Đang phát'
+                              : 'Đã chọn'
+                            : '▶ Phát'
+                        }
+                      </span>
+                    </button>
+                    ${
+                      (isHost || isDuplicate) && this.musicPlaylist.length > 1
+                        ? `
+                      <button
+                        type="button"
+                        data-popover-delete-track-idx="${idx}"
+                        title="Xóa bài hát này khỏi danh sách"
+                        class="px-2 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-bold cursor-pointer transition-colors shrink-0"
+                      >
+                        ✕
+                      </button>
+                    `
+                        : ''
+                    }
+                  </div>
                 `;
                 })
                 .join('')}
@@ -5850,12 +5899,28 @@ class JetBotShowcaseApp {
       this.setMusicVolume(val);
     });
 
+    document
+      .getElementById('popover-remove-duplicate-music-btn')
+      ?.addEventListener('click', () => {
+        void this.handleRemoveDuplicateMusicTracks();
+      });
+
     container
       .querySelectorAll<HTMLButtonElement>('button[data-pick-track-idx]')
       .forEach((btn) => {
         btn.addEventListener('click', () => {
           const idx = Number(btn.dataset.pickTrackIdx);
           this.selectTrackByIndex(idx);
+        });
+      });
+
+    container
+      .querySelectorAll<HTMLButtonElement>('button[data-popover-delete-track-idx]')
+      .forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.popoverDeleteTrackIdx);
+          void this.handleDeleteMusicTrackByIndex(idx);
         });
       });
 
@@ -6046,14 +6111,25 @@ class JetBotShowcaseApp {
         <div class="space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <span class="text-xs font-bold text-slate-200 uppercase tracking-wide">
+              <span id="host-music-count-label" class="text-xs font-bold text-slate-200 uppercase tracking-wide">
                 Danh sách bài hát đang có trên Web (${this.musicPlaylist.length} bài)
               </span>
               <span class="block text-[11px] text-slate-400">
                 Đồng bộ thời gian thực qua Cloud Firestore
               </span>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                id="host-modal-remove-duplicates-btn"
+                type="button"
+                class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 border border-amber-400/50 text-amber-200 hover:text-slate-950 text-xs font-bold cursor-pointer transition-colors"
+              >
+                🧹 Xóa bài trùng${
+                  this.getDuplicateMusicTracksInfo().duplicateTracks.length > 0
+                    ? ` (${this.getDuplicateMusicTracksInfo().duplicateTracks.length})`
+                    : ''
+                }
+              </button>
               <button
                 id="host-modal-shuffle-btn"
                 type="button"
@@ -6084,6 +6160,12 @@ class JetBotShowcaseApp {
     document
       .getElementById('close-host-music-modal-btn')
       ?.addEventListener('click', () => this.closeHostMusicManagerModal());
+
+    document
+      .getElementById('host-modal-remove-duplicates-btn')
+      ?.addEventListener('click', () => {
+        void this.handleRemoveDuplicateMusicTracks();
+      });
 
     document
       .getElementById('host-modal-shuffle-btn')
@@ -6308,9 +6390,165 @@ class JetBotShowcaseApp {
     });
   }
 
+  private getMusicTrackDedupKeys(track: MusicTrack): string[] {
+    const keys: string[] = [];
+    const ytId = (
+      track.youtubeId ||
+      this.extractYouTubeId(track.url || '') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    if (ytId) {
+      keys.push(`yt:${ytId}`);
+    }
+    const normUrl = (track.url || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (normUrl) {
+      keys.push(`url:${normUrl}`);
+    }
+    const normTitle = (track.title || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    if (normTitle) {
+      keys.push(`title:${normTitle}`);
+    }
+    return keys;
+  }
+
+  private getDuplicateMusicTracksInfo(
+    tracks: MusicTrack[] = this.musicPlaylist,
+  ): {
+    uniqueTracks: MusicTrack[];
+    duplicateTracks: MusicTrack[];
+    duplicateIds: Set<number>;
+    duplicateIndices: Set<number>;
+  } {
+    const seenIds = new Set<number>();
+    const seenKeys = new Set<string>();
+    const uniqueTracks: MusicTrack[] = [];
+    const duplicateTracks: MusicTrack[] = [];
+    const duplicateIds = new Set<number>();
+    const duplicateIndices = new Set<number>();
+
+    tracks.forEach((track, idx) => {
+      const keys = this.getMusicTrackDedupKeys(track);
+      const isDup =
+        seenIds.has(track.id) || keys.some((k) => seenKeys.has(k));
+      if (isDup) {
+        duplicateTracks.push(track);
+        duplicateIds.add(track.id);
+        duplicateIndices.add(idx);
+      } else {
+        seenIds.add(track.id);
+        keys.forEach((k) => seenKeys.add(k));
+        uniqueTracks.push(track);
+      }
+    });
+
+    return {
+      uniqueTracks,
+      duplicateTracks,
+      duplicateIds,
+      duplicateIndices,
+    };
+  }
+
+  private async handleRemoveDuplicateMusicTracks() {
+    const currentActiveTrack = this.getActiveMusicTrack();
+    const currentActiveKeys = new Set(
+      this.getMusicTrackDedupKeys(currentActiveTrack),
+    );
+
+    const localDupInfo = this.getDuplicateMusicTracksInfo(this.musicPlaylist);
+    let removedCount = localDupInfo.duplicateTracks.length;
+    const idsToDeleteFromCloud = new Set<number>(
+      localDupInfo.duplicateTracks.map((t) => t.id),
+    );
+
+    // Also inspect Cloud Firestore music_tracks in case duplicate documents exist there
+    try {
+      const cloudTracks = await fetchMusicTracksFromFirestore();
+      if (cloudTracks && cloudTracks.length > 0) {
+        const cloudDupInfo = this.getDuplicateMusicTracksInfo(cloudTracks);
+        for (const dup of cloudDupInfo.duplicateTracks) {
+          idsToDeleteFromCloud.add(dup.id);
+        }
+        if (cloudDupInfo.duplicateTracks.length > removedCount) {
+          removedCount = cloudDupInfo.duplicateTracks.length;
+        }
+      }
+    } catch {
+      // Ignore cloud check error
+    }
+
+    if (removedCount === 0 && idsToDeleteFromCloud.size === 0) {
+      this.showToast(
+        `✓ Kho nhạc không có bài hát nào bị trùng (${this.musicPlaylist.length} bài duy nhất).`,
+      );
+      return;
+    }
+
+    this.musicPlaylist =
+      localDupInfo.uniqueTracks.length > 0
+        ? localDupInfo.uniqueTracks
+        : [...DEFAULT_MUSIC_PLAYLIST];
+
+    // Keep the currently playing song index aligned with the deduplicated playlist
+    const matchedIdx = this.musicPlaylist.findIndex(
+      (t) =>
+        t.id === currentActiveTrack.id ||
+        this.getMusicTrackDedupKeys(t).some((k) => currentActiveKeys.has(k)),
+    );
+    if (matchedIdx !== -1) {
+      this.currentTrackIndex = matchedIdx;
+    } else if (this.currentTrackIndex >= this.musicPlaylist.length) {
+      this.currentTrackIndex = Math.max(0, this.musicPlaylist.length - 1);
+    }
+
+    this.saveMusicPlaylistLocal();
+    this.savePersonalMusicPreference();
+
+    // Delete duplicate track documents from Cloud Firestore & broadcast clean playlist
+    for (const dupId of idsToDeleteFromCloud) {
+      void deleteMusicTrackFromFirestore(dupId);
+    }
+    this.broadcastPlaylistToFirestore();
+
+    try {
+      const token = await this.getActiveBearerToken();
+      if (token) {
+        await fetch('/api/music/deduplicate', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch {
+      // Ignore backend warning
+    }
+
+    this.renderFloatingMusicWidget();
+    this.renderHostMusicModalTrackList();
+    this.showToast(
+      `✓ Đã xóa ${removedCount} bài hát bị trùng! Kho nhạc hiện còn ${this.musicPlaylist.length} bài duy nhất.`,
+    );
+  }
+
   private renderHostMusicModalTrackList() {
     const listContainer = document.getElementById('host-music-track-list');
     if (!listContainer) return;
+
+    const dupInfo = this.getDuplicateMusicTracksInfo();
+    const dupCount = dupInfo.duplicateTracks.length;
+
+    const countLabel = document.getElementById('host-music-count-label');
+    if (countLabel) {
+      countLabel.textContent = `Danh sách bài hát đang có trên Web (${this.musicPlaylist.length} bài)`;
+    }
+    const dupBtn = document.getElementById('host-modal-remove-duplicates-btn');
+    if (dupBtn) {
+      dupBtn.textContent = `🧹 Xóa bài trùng${dupCount > 0 ? ` (${dupCount})` : ''}`;
+    }
 
     if (this.musicPlaylist.length === 0) {
       listContainer.innerHTML = `
@@ -6325,21 +6563,33 @@ class JetBotShowcaseApp {
       .map((track, idx) => {
         const isCurrent =
           !this.personalCustomTrack && idx === this.currentTrackIndex;
+        const isDuplicate = dupInfo.duplicateIndices.has(idx);
         return `
         <div class="p-3 rounded-xl bg-[#0B0F19] border ${
-          isCurrent ? 'border-[#76B900]' : 'border-white/10'
+          isCurrent
+            ? 'border-[#76B900]'
+            : isDuplicate
+              ? 'border-amber-500/50 bg-amber-950/20'
+              : 'border-white/10'
         } flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3 min-w-0 flex-1">
             <div class="w-8 h-8 rounded-full ${
               isCurrent
                 ? 'bg-[#76B900] text-slate-950 font-bold'
-                : 'bg-slate-800 text-slate-300'
+                : isDuplicate
+                  ? 'bg-amber-500/30 text-amber-200 font-bold'
+                  : 'bg-slate-800 text-slate-300'
             } flex items-center justify-center text-xs shrink-0">
               ${idx + 1}
             </div>
             <div class="min-w-0 flex-1">
-              <div class="text-xs sm:text-sm font-bold text-white truncate">
-                ${this.escapeHtml(track.title)}
+              <div class="text-xs sm:text-sm font-bold text-white truncate flex items-center gap-2">
+                <span class="truncate">${this.escapeHtml(track.title)}</span>
+                ${
+                  isDuplicate
+                    ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-300 border border-amber-400/40 shrink-0">⚠️ Bài bị trùng</span>`
+                    : ''
+                }
               </div>
               <div class="text-[11px] text-slate-400 truncate">
                 ${this.escapeHtml(track.artist)} ·
@@ -6367,7 +6617,7 @@ class JetBotShowcaseApp {
                 ? `
               <button
                 type="button"
-                data-host-delete-track-id="${track.id}"
+                data-host-delete-track-idx="${idx}"
                 class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold cursor-pointer transition-colors"
               >
                 Xóa
@@ -6398,11 +6648,11 @@ class JetBotShowcaseApp {
       });
 
     listContainer
-      .querySelectorAll<HTMLButtonElement>('button[data-host-delete-track-id]')
+      .querySelectorAll<HTMLButtonElement>('button[data-host-delete-track-idx]')
       .forEach((btn) => {
         btn.addEventListener('click', () => {
-          const trackId = Number(btn.dataset.hostDeleteTrackId);
-          void this.handleHostDeleteMusicTrack(trackId);
+          const idx = Number(btn.dataset.hostDeleteTrackIdx);
+          void this.handleDeleteMusicTrackByIndex(idx);
         });
       });
   }
@@ -6457,6 +6707,20 @@ class JetBotShowcaseApp {
       createdAt: new Date().toISOString(),
     };
 
+    const incomingKeys = new Set(this.getMusicTrackDedupKeys(newTrack));
+    const existingDuplicate = this.musicPlaylist.find((t) =>
+      this.getMusicTrackDedupKeys(t).some((k) => incomingKeys.has(k)),
+    );
+    if (existingDuplicate) {
+      showErr(
+        `Bài hát "${existingDuplicate.title}" đã tồn tại trong kho nhạc chung (đã chặn thêm bài trùng).`,
+      );
+      this.showToast(
+        `Bài hát "${existingDuplicate.title}" đã có sẵn trong kho nhạc chung!`,
+      );
+      return;
+    }
+
     try {
       const token = await this.getActiveBearerToken();
       if (token) {
@@ -6487,34 +6751,44 @@ class JetBotShowcaseApp {
     this.showToast(`✓ Đã thêm bài hát "${newTrack.title}" vào kho chung (vẫn giữ bài đang phát)!`);
   }
 
-  private async handleHostDeleteMusicTrack(trackId: number) {
-    if (!this.isHostAuthenticated()) return;
-    const target = this.musicPlaylist.find((t) => t.id === trackId);
-    this.musicPlaylist = this.musicPlaylist.filter((t) => t.id !== trackId);
-    if (this.currentTrackIndex >= this.musicPlaylist.length) {
+  private async handleDeleteMusicTrackByIndex(idx: number) {
+    if (idx < 0 || idx >= this.musicPlaylist.length) return;
+    if (this.musicPlaylist.length <= 1) {
+      this.showToast('Kho nhạc cần giữ lại ít nhất 1 bài hát.');
+      return;
+    }
+    const target = this.musicPlaylist[idx];
+    this.musicPlaylist.splice(idx, 1);
+
+    if (idx < this.currentTrackIndex) {
+      this.currentTrackIndex = Math.max(0, this.currentTrackIndex - 1);
+    } else if (this.currentTrackIndex >= this.musicPlaylist.length) {
       this.currentTrackIndex = Math.max(0, this.musicPlaylist.length - 1);
     }
-    this.saveMusicPlaylistLocal();
-    await deleteMusicTrackFromFirestore(trackId);
-    this.broadcastPlaylistToFirestore();
 
-    try {
-      const token = await this.getActiveBearerToken();
-      if (token) {
-        await fetch(`/api/music/${trackId}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
+    this.saveMusicPlaylistLocal();
+    this.savePersonalMusicPreference();
+
+    // Only delete from Firestore if no other track in the remaining playlist shares the same ID
+    if (!this.musicPlaylist.some((t) => t.id === target.id)) {
+      await deleteMusicTrackFromFirestore(target.id);
+      try {
+        const token = await this.getActiveBearerToken();
+        if (token) {
+          await fetch(`/api/music/${target.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        }
+      } catch {
+        // Ignore backend warning
       }
-    } catch {
-      // Ignore backend warning
     }
+    this.broadcastPlaylistToFirestore();
 
     this.renderFloatingMusicWidget();
     this.renderHostMusicModalTrackList();
-    if (target) {
-      this.showToast(`Đã xóa bài hát "${target.title}" khỏi danh sách và cập nhật toàn bộ thiết bị.`);
-    }
+    this.showToast(`Đã xóa bài hát "${target.title}" khỏi danh sách.`);
   }
 
   private closeHostMusicManagerModal() {
@@ -6703,6 +6977,9 @@ class JetBotShowcaseApp {
   // HOST SENSITIVE CONTENT MODERATION & AUTO-BLOCKING SYSTEM
   // =========================================================================
   private async loadModerationConfig() {
+    const needsInitialReset =
+      localStorage.getItem('nvidia_jetbot_moderation_reset_zero_v2') !== '1';
+
     try {
       const raw = localStorage.getItem(MODERATION_STORAGE_KEY);
       if (raw) {
@@ -6713,9 +6990,12 @@ class JetBotShowcaseApp {
           customBannedWords: Array.isArray(parsed.customBannedWords)
             ? parsed.customBannedWords
             : [...DEFAULT_MODERATION_CONFIG.customBannedWords],
-          blockedLogs: Array.isArray(parsed.blockedLogs)
-            ? parsed.blockedLogs
-            : [],
+          blockedCount: needsInitialReset ? 0 : Math.max(0, Number(parsed.blockedCount) || 0),
+          blockedLogs: needsInitialReset
+            ? []
+            : Array.isArray(parsed.blockedLogs)
+              ? parsed.blockedLogs
+              : [],
         };
       }
     } catch {
@@ -6724,8 +7004,20 @@ class JetBotShowcaseApp {
 
     const cloudCfg = await fetchModerationConfigFromFirestore();
     if (cloudCfg) {
-      this.moderationConfig = cloudCfg;
-      this.saveModerationConfigLocal();
+      if (needsInitialReset) {
+        localStorage.setItem('nvidia_jetbot_moderation_reset_zero_v2', '1');
+        this.moderationConfig = {
+          ...cloudCfg,
+          blockedCount: 0,
+          blockedLogs: [],
+          updatedAt: new Date().toISOString(),
+        };
+        this.saveModerationConfigLocal();
+        void saveModerationConfigToFirestore(this.moderationConfig);
+      } else {
+        this.moderationConfig = cloudCfg;
+        this.saveModerationConfigLocal();
+      }
       return;
     }
 
@@ -6734,7 +7026,17 @@ class JetBotShowcaseApp {
       if (res.ok) {
         const data = (await res.json()) as { config?: ModerationConfig };
         if (data.config) {
-          this.moderationConfig = data.config;
+          if (needsInitialReset) {
+            localStorage.setItem('nvidia_jetbot_moderation_reset_zero_v2', '1');
+            this.moderationConfig = {
+              ...data.config,
+              blockedCount: 0,
+              blockedLogs: [],
+              updatedAt: new Date().toISOString(),
+            };
+          } else {
+            this.moderationConfig = data.config;
+          }
           this.saveModerationConfigLocal();
           void saveModerationConfigToFirestore(this.moderationConfig);
           return;
@@ -6744,7 +7046,23 @@ class JetBotShowcaseApp {
       // Ignore offline warning
     }
 
+    if (needsInitialReset) {
+      localStorage.setItem('nvidia_jetbot_moderation_reset_zero_v2', '1');
+      this.moderationConfig.blockedCount = 0;
+      this.moderationConfig.blockedLogs = [];
+      this.saveModerationConfigLocal();
+    }
     void saveModerationConfigToFirestore(this.moderationConfig);
+  }
+
+  private resetModerationLogsAndCounter() {
+    this.moderationConfig.blockedCount = 0;
+    this.moderationConfig.blockedLogs = [];
+    void this.persistModerationConfig();
+    if (this.isModerationModalOpen) {
+      this.renderHostModerationModalContent();
+    }
+    this.showToast('✓ Đã reset nhật ký và số bài nhạy cảm đã chặn về 0!');
   }
 
   private saveModerationConfigLocal() {
@@ -6895,11 +7213,21 @@ class JetBotShowcaseApp {
               ${cfg.enabled ? '✓ ĐANG BẬT CHẶN TỰ ĐỘNG' : '⚠ ĐANG TẮT'}
             </div>
           </div>
-          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
-            <div class="text-[11px] text-slate-400">Số bài nhạy cảm đã chặn</div>
-            <div class="mt-1 text-xl font-bold text-rose-400 font-mono-tabular">
-              ${cfg.blockedCount} lượt
+          <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[11px] text-slate-400">Số bài nhạy cảm đã chặn</div>
+              <div class="mt-1 text-xl font-bold text-rose-400 font-mono-tabular">
+                ${cfg.blockedCount} lượt
+              </div>
             </div>
+            <button
+              id="mod-reset-counter-btn"
+              type="button"
+              title="Reset số bài nhạy cảm đã chặn và nhật ký về 0"
+              class="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/50 text-[11px] font-semibold text-slate-300 hover:text-rose-200 cursor-pointer transition-colors shrink-0"
+            >
+              ↺ Reset (0)
+            </button>
           </div>
           <div class="p-3.5 rounded-xl bg-[#0B0F19] border border-white/10">
             <div class="text-[11px] text-slate-400">Bài hiện có bị phát hiện nhạy cảm</div>
@@ -7122,11 +7450,13 @@ class JetBotShowcaseApp {
             <span class="text-xs font-bold text-white uppercase tracking-wide">
               5. Nhật ký các bài nhạy cảm đã bị chặn (${cfg.blockedLogs.length})
             </span>
-            ${
-              cfg.blockedLogs.length > 0
-                ? `<button id="mod-clear-logs-btn" type="button" class="text-[11px] text-slate-400 hover:text-white underline cursor-pointer">Xóa nhật ký</button>`
-                : ''
-            }
+            <button
+              id="mod-clear-logs-btn"
+              type="button"
+              class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/40 text-[11px] font-semibold text-slate-300 hover:text-rose-200 cursor-pointer transition-colors"
+            >
+              ↺ Reset nhật ký & bộ đếm về 0
+            </button>
           </div>
           ${
             cfg.blockedLogs.length === 0
@@ -7310,11 +7640,15 @@ class JetBotShowcaseApp {
     });
 
     document
+      .getElementById('mod-reset-counter-btn')
+      ?.addEventListener('click', () => {
+        this.resetModerationLogsAndCounter();
+      });
+
+    document
       .getElementById('mod-clear-logs-btn')
       ?.addEventListener('click', () => {
-        this.moderationConfig.blockedLogs = [];
-        void this.persistModerationConfig();
-        this.renderHostModerationModalContent();
+        this.resetModerationLogsAndCounter();
       });
   }
 

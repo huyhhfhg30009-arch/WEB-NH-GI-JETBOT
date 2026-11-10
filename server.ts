@@ -1109,6 +1109,26 @@ app.post(
   },
 );
 
+function getServerTrackDedupKeys(track: MusicTrack): string[] {
+  const keys: string[] = [`id:${track.id}`];
+  const ytMatch = track.url.match(
+    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
+  );
+  const ytId = (track.youtubeId || (ytMatch ? ytMatch[1] : '') || '').trim().toLowerCase();
+  if (ytId) {
+    keys.push(`yt:${ytId}`);
+  }
+  const normUrl = (track.url || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (normUrl) {
+    keys.push(`url:${normUrl}`);
+  }
+  const normTitle = (track.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normTitle) {
+    keys.push(`title:${normTitle}`);
+  }
+  return keys;
+}
+
 app.post(
   '/api/music',
   createRateLimiter(20, 60_000),
@@ -1140,20 +1160,72 @@ app.post(
       createdAt: new Date().toISOString(),
     };
 
-    serverMusicPlaylist.push(newTrack);
+    const incomingKeys = new Set(getServerTrackDedupKeys(newTrack));
+    const existingDuplicate = serverMusicPlaylist.find((t) =>
+      getServerTrackDedupKeys(t).some((k) => incomingKeys.has(k)),
+    );
+    if (!existingDuplicate) {
+      serverMusicPlaylist.push(newTrack);
+    }
 
-    // Synchronize broadcast to the newly uploaded track
     serverBroadcastState = {
-      currentTrackId: newTrack.id,
-      currentTrack: { ...newTrack },
+      ...serverBroadcastState,
       playlist: [...serverMusicPlaylist],
-      isPlaying: true,
       updatedAt: new Date().toISOString(),
       broadcastBy: HOST_EMAIL,
     };
 
     res.status(201).json({
-      track: newTrack,
+      track: existingDuplicate || newTrack,
+      duplicate: Boolean(existingDuplicate),
+      tracks: serverMusicPlaylist,
+      broadcast: serverBroadcastState,
+    });
+  },
+);
+
+app.post(
+  '/api/music/deduplicate',
+  createRateLimiter(20, 60_000),
+  requireHostAuth,
+  (_req: AuthRequest, res) => {
+    const seenKeys = new Set<string>();
+    const uniqueTracks: MusicTrack[] = [];
+    const removedIds: number[] = [];
+
+    for (const track of serverMusicPlaylist) {
+      const keys = getServerTrackDedupKeys(track);
+      const isDup = keys.some((k) => seenKeys.has(k));
+      if (isDup) {
+        removedIds.push(track.id);
+      } else {
+        keys.forEach((k) => seenKeys.add(k));
+        uniqueTracks.push(track);
+      }
+    }
+
+    serverMusicPlaylist =
+      uniqueTracks.length > 0 ? uniqueTracks : [...DEFAULT_MUSIC_PLAYLIST];
+    const activeStillExists = serverMusicPlaylist.some(
+      (t) => t.id === serverBroadcastState.currentTrackId,
+    );
+    const fallback = serverMusicPlaylist[0] || DEFAULT_MUSIC_PLAYLIST[0];
+    serverBroadcastState = {
+      currentTrackId: activeStillExists
+        ? serverBroadcastState.currentTrackId
+        : fallback.id,
+      currentTrack: activeStillExists
+        ? serverBroadcastState.currentTrack
+        : { ...fallback },
+      playlist: [...serverMusicPlaylist],
+      isPlaying: serverBroadcastState.isPlaying,
+      updatedAt: new Date().toISOString(),
+      broadcastBy: HOST_EMAIL,
+    };
+
+    res.json({
+      removedCount: removedIds.length,
+      removedIds,
       tracks: serverMusicPlaylist,
       broadcast: serverBroadcastState,
     });
