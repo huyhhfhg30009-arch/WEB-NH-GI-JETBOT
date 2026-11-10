@@ -1,4 +1,4 @@
-import { db, ensureDatabaseTables } from './index.ts';
+import { db } from './index.ts';
 import { users } from './schema.ts';
 
 export async function getOrCreateUser(
@@ -7,7 +7,6 @@ export async function getOrCreateUser(
   displayName?: string,
 ) {
   try {
-    await ensureDatabaseTables();
     const result = await db
       .insert(users)
       .values({

@@ -1,5 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db, ensureDatabaseTables } from './index.ts';
+import { db } from './index.ts';
 import { projectRatings, projects } from './schema.ts';
 
 export interface CreateProjectInput {
@@ -105,7 +105,6 @@ let hasSeededOnce = false;
 
 export async function getAllProjects() {
   try {
-    await ensureDatabaseTables();
     let existing = await db
       .select()
       .from(projects)
@@ -165,7 +164,6 @@ export async function getAllProjects() {
 
 export async function createProject(input: CreateProjectInput) {
   try {
-    await ensureDatabaseTables();
     const inserted = await db
       .insert(projects)
       .values({
@@ -192,7 +190,6 @@ export async function createProject(input: CreateProjectInput) {
 
 export async function deleteProject(projectId: number) {
   try {
-    await ensureDatabaseTables();
     await db
       .delete(projectRatings)
       .where(eq(projectRatings.projectId, projectId));
@@ -218,7 +215,6 @@ export class DuplicateReviewerError extends Error {
 
 export async function rateProject(input: RateProjectInput) {
   try {
-    await ensureDatabaseTables();
     const cleanName = input.reviewerName.trim().replace(/\s+/g, ' ');
     const clampedStars = Math.max(1, Math.min(5, Math.round(input.stars)));
     const cleanComment = input.comment?.trim() || null;
@@ -270,7 +266,6 @@ export async function deleteProjectReview(
   reviewerName?: string,
 ) {
   try {
-    await ensureDatabaseTables();
     if (Number.isInteger(reviewId) && reviewId > 0) {
       await db
         .delete(projectRatings)
@@ -313,7 +308,6 @@ export async function deleteProjectReview(
 
 export async function incrementProjectLikes(projectId: number) {
   try {
-    await ensureDatabaseTables();
     const updated = await db
       .update(projects)
       .set({
@@ -334,7 +328,6 @@ export async function updateProjectThumbnail(
   thumbnailUrl: string | null,
 ) {
   try {
-    await ensureDatabaseTables();
     const updated = await db
       .update(projects)
       .set({
